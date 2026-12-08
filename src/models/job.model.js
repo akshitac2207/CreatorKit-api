@@ -10,6 +10,8 @@ const jobSchema = new Schema(
     status: { type: String, enum: JOB_STATUSES, default: 'queued' },
     input: { type: Schema.Types.Mixed, required: true },
     result: { type: Schema.Types.Mixed, default: null },
+    // Written by the agents service while it runs: { step, completed: [step, ...] }.
+    progress: { type: Schema.Types.Mixed, default: null },
   },
   { timestamps: true, collection: 'jobs' },
 );

@@ -47,6 +47,7 @@ describe('POST /jobs', () => {
     assert.equal(res.body.job.type, 'plan');
     assert.deepEqual(res.body.job.input, profile);
     assert.equal(res.body.job.result, null);
+    assert.equal(res.body.job.progress, null);
     assert.equal(res.headers.location, `/jobs/${res.body.job.id}`);
 
     const stored = await Job.findById(res.body.job.id).lean();
@@ -121,6 +122,20 @@ describe('GET /jobs/:id', () => {
       .expect(200);
 
     assert.deepEqual(res.body.job, created.body.job);
+  });
+
+  test('includes progress written by the agents service', async () => {
+    const created = await createJob({ type: 'plan' }).expect(201);
+    const progress = { step: 'script-writer', completed: ['trend-scout'] };
+    await Job.updateOne({ _id: created.body.job.id }, { status: 'running', progress });
+
+    const res = await request(app)
+      .get(`/jobs/${created.body.job.id}`)
+      .set('Authorization', alice.auth)
+      .expect(200);
+
+    assert.equal(res.body.job.status, 'running');
+    assert.deepEqual(res.body.job.progress, progress);
   });
 
   test("returns 404 for another user's job", async () => {

@@ -15,6 +15,7 @@ function publicJob(job) {
     status: job.status,
     input: job.input,
     result: job.result,
+    progress: job.progress ?? null,
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
   };
