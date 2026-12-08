@@ -1,10 +1,12 @@
 import { isValidObjectId } from 'mongoose';
 import { Job, User } from '../models/index.js';
 import { ValidationError, readText, readPlatforms } from '../utils/validate.js';
+import { getStorage, isOwnKey, MAX_UPLOAD_BYTES } from '../storage/index.js';
 
 // Types the API accepts today; 'review' arrives with Phase 4.
 const CREATABLE_TYPES = ['plan', 'repurpose'];
 const MAX_SOURCE_TEXT = 50_000;
+export const REPURPOSE_COUNT = { min: 3, max: 10, default: 5 };
 
 class NotFoundError extends Error {}
 
@@ -40,11 +42,46 @@ async function buildPlanInput(userId, body) {
   return input;
 }
 
-function buildRepurposeInput(body) {
-  if (body.text === undefined) throw new ValidationError('text is required');
-  const text = readText(body.text, 'text', MAX_SOURCE_TEXT);
-  if (!text) throw new ValidationError('text must not be empty');
-  return { text };
+function readCount(value) {
+  if (value === undefined) return REPURPOSE_COUNT.default;
+  if (!Number.isInteger(value) || value < REPURPOSE_COUNT.min || value > REPURPOSE_COUNT.max) {
+    throw new ValidationError(`count must be a whole number from ${REPURPOSE_COUNT.min} to ${REPURPOSE_COUNT.max}`);
+  }
+  return value;
+}
+
+// A repurpose job takes pasted text or a file from POST /uploads, and snapshots the
+// profile so captions fit the creator's niche and platforms.
+async function buildRepurposeInput(userId, body) {
+  const count = readCount(body.count);
+  const hasText = body.text !== undefined;
+  const hasSource = body.sourceKey !== undefined;
+  if (hasText === hasSource) throw new ValidationError('Send either text or sourceKey');
+
+  let source;
+  if (hasText) {
+    const text = readText(body.text, 'text', MAX_SOURCE_TEXT);
+    if (!text) throw new ValidationError('text must not be empty');
+    source = { text };
+  } else {
+    if (!isOwnKey(userId, body.sourceKey)) throw new ValidationError('sourceKey is not a valid upload');
+    const fileName = body.fileName === undefined ? '' : readText(body.fileName, 'fileName', 200);
+    const stored = await getStorage().stat(body.sourceKey);
+    if (!stored) throw new ValidationError('The uploaded file was not found. Upload it again.');
+    if (stored.size > MAX_UPLOAD_BYTES) throw new ValidationError('Files can be at most 2 MB');
+    source = { source: { key: body.sourceKey, fileName, size: stored.size } };
+  }
+
+  const user = isValidObjectId(userId) ? await User.findById(userId).lean() : null;
+  if (!user) throw new NotFoundError('User not found');
+
+  return {
+    count,
+    niche: user.niche ?? '',
+    goal: user.goal ?? '',
+    platforms: user.platforms ?? [],
+    ...source,
+  };
 }
 
 export async function createJob(req, res) {
@@ -56,7 +93,10 @@ export async function createJob(req, res) {
     if (!CREATABLE_TYPES.includes(type)) {
       throw new ValidationError(`type must be one of: ${CREATABLE_TYPES.join(', ')}`);
     }
-    input = type === 'plan' ? await buildPlanInput(req.userId, body) : buildRepurposeInput(body);
+    input =
+      type === 'plan'
+        ? await buildPlanInput(req.userId, body)
+        : await buildRepurposeInput(req.userId, body);
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ error: err.message });
     if (err instanceof NotFoundError) return res.status(404).json({ error: err.message });

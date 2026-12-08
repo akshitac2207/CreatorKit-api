@@ -5,6 +5,7 @@ import { Types } from 'mongoose';
 import app from '../src/app.js';
 import { Job, User } from '../src/models/index.js';
 import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
+import { setStorageForTests } from '../src/storage/index.js';
 
 process.env.JWT_SECRET = 'test-secret';
 
@@ -79,12 +80,55 @@ describe('POST /jobs', () => {
     await createJob({ type: 'plan', platforms: 'tiktok' }).expect(400);
   });
 
-  test('creates a queued repurpose job with trimmed text', async () => {
+  test('creates a queued repurpose job with trimmed text, 5 posts and the profile', async () => {
     const res = await createJob({ type: 'repurpose', text: '  My long transcript...  ' });
 
     assert.equal(res.status, 201);
     assert.equal(res.body.job.status, 'queued');
-    assert.deepEqual(res.body.job.input, { text: 'My long transcript...' });
+    assert.deepEqual(res.body.job.input, { count: 5, ...profile, text: 'My long transcript...' });
+  });
+
+  test('a repurpose job takes a post count from 3 to 10', async () => {
+    const res = await createJob({ type: 'repurpose', text: 'Transcript', count: 8 }).expect(201);
+    assert.equal(res.body.job.input.count, 8);
+  });
+
+  describe('from an upload', () => {
+    const files = new Map();
+    const fakeStorage = { kind: 'fake', stat: async (key) => files.get(key) ?? null };
+    before(() => setStorageForTests(fakeStorage));
+    after(() => setStorageForTests(null));
+
+    const keyFor = (userId) => `uploads/${userId}/0b6c6c0e-6f5e-4c58-9a51-6c1f4d0a9e11.srt`;
+
+    test('records the stored file', async () => {
+      files.set(keyFor(alice.userId), { size: 1234 });
+      const res = await createJob({
+        type: 'repurpose',
+        sourceKey: keyFor(alice.userId),
+        fileName: 'Episode 12.srt',
+      }).expect(201);
+
+      assert.deepEqual(res.body.job.input, {
+        count: 5,
+        ...profile,
+        source: { key: keyFor(alice.userId), fileName: 'Episode 12.srt', size: 1234 },
+      });
+    });
+
+    test('rejects a missing upload, an oversized one, or another user\'s key', async () => {
+      const missing = await createJob({ type: 'repurpose', sourceKey: keyFor(alice.userId) });
+      assert.equal(missing.status, 400);
+      assert.match(missing.body.error, /Upload it again/);
+
+      files.set(keyFor(alice.userId), { size: 3 * 1024 * 1024 });
+      await createJob({ type: 'repurpose', sourceKey: keyFor(alice.userId) }).expect(400);
+
+      const otherKey = keyFor(new Types.ObjectId().toString());
+      files.set(otherKey, { size: 10 });
+      await createJob({ type: 'repurpose', sourceKey: otherKey }).expect(400);
+      await createJob({ type: 'repurpose', sourceKey: `uploads/${alice.userId}/../x.txt` }).expect(400);
+    });
   });
 
   test('accepts repurpose text at the 50,000-character limit', async () => {
@@ -93,6 +137,10 @@ describe('POST /jobs', () => {
 
   for (const [name, body] of [
     ['missing text', { type: 'repurpose' }],
+    ['both text and a file', { type: 'repurpose', text: 'hi', sourceKey: 'uploads/x/y.txt' }],
+    ['a count below 3', { type: 'repurpose', text: 'hi', count: 2 }],
+    ['a count above 10', { type: 'repurpose', text: 'hi', count: 11 }],
+    ['a fractional count', { type: 'repurpose', text: 'hi', count: 4.5 }],
     ['empty text', { type: 'repurpose', text: '   ' }],
     ['non-string text', { type: 'repurpose', text: 42 }],
     ['over-long text', { type: 'repurpose', text: 'x'.repeat(50_001) }],

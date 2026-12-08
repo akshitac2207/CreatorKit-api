@@ -13,7 +13,10 @@ app.use((req, res) => {
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
-  console.error(err);
+  if (!err.status || err.status >= 500) console.error(err);
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'The file is too large' });
+  }
   res.status(err.status ?? 500).json({ error: err.message ?? 'Internal server error' });
 });
 
