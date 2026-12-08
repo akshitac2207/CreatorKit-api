@@ -25,3 +25,36 @@ export function readPlatforms(value) {
   }
   return platforms;
 }
+
+export function readDate(value, field) {
+  const date = typeof value === 'string' || typeof value === 'number' ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) {
+    throw new ValidationError(`${field} must be a valid date`);
+  }
+  return date;
+}
+
+export const MAX_HASHTAGS = 30;
+export const MAX_HASHTAG_LENGTH = 100;
+
+// Trims, adds a leading #, removes spaces and case-insensitive duplicates.
+export function readHashtags(value) {
+  if (!Array.isArray(value) || value.some((t) => typeof t !== 'string')) {
+    throw new ValidationError('hashtags must be an array of strings');
+  }
+  const seen = new Set();
+  const tags = [];
+  for (const raw of value) {
+    const tag = raw.trim().replace(/^#+/, '').replace(/\s+/g, '');
+    if (!tag || seen.has(tag.toLowerCase())) continue;
+    if (tag.length > MAX_HASHTAG_LENGTH) {
+      throw new ValidationError(`each hashtag must be at most ${MAX_HASHTAG_LENGTH} characters`);
+    }
+    seen.add(tag.toLowerCase());
+    tags.push(`#${tag}`);
+  }
+  if (tags.length > MAX_HASHTAGS) {
+    throw new ValidationError(`hashtags can have at most ${MAX_HASHTAGS} items`);
+  }
+  return tags;
+}
