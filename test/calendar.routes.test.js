@@ -31,6 +31,7 @@ async function makePosts(userId, count = 3) {
       script: `Script ${i + 1}`,
       caption: `Caption ${i + 1}`,
       hashtags: ['#fitness'],
+      thumbnailIdeas: [`Thumb ${i + 1}`, 'Watch this', 'Save it'],
       status: 'draft',
     })),
   );
@@ -94,6 +95,7 @@ describe('POST /calendar', () => {
     assert.equal(entries[0].reminderAt, at(0, -1).toISOString());
     assert.equal(entries[0].post.idea, 'Idea 1');
     assert.equal(entries[0].post.status, 'scheduled');
+    assert.deepEqual(entries[0].post.thumbnailIdeas, ['Thumb 1', 'Watch this', 'Save it']);
     assert.equal(await Post.countDocuments({ status: 'scheduled' }), 3);
     assert.equal(await CalendarEntry.countDocuments({ userId: alice.userId }), 3);
   });

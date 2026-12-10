@@ -56,6 +56,7 @@ test('Post requires userId, defaults to draft, rejects bad status', async () => 
   const post = new Post({ userId: id(), hook: 'Stop scrolling' });
   assert.equal(await errorsOf(post), null);
   assert.equal(post.status, 'draft');
+  assert.deepEqual([...post.thumbnailIdeas], []);
 
   assert.ok((await errorsOf(new Post({ userId: id(), status: 'nope' }))).status);
 });

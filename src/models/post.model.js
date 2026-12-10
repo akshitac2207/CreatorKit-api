@@ -11,6 +11,8 @@ const postSchema = new Schema(
     script: { type: String },
     caption: { type: String },
     hashtags: { type: [String], default: [] },
+    // Short text for the video thumbnail, written by the Caption agent (up to 3).
+    thumbnailIdeas: { type: [String], default: [] },
     status: { type: String, enum: POST_STATUSES, default: 'draft' },
   },
   { timestamps: true, collection: 'posts' },

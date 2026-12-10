@@ -24,6 +24,7 @@ function publicPost(post) {
     script: post.script,
     caption: post.caption,
     hashtags: post.hashtags,
+    thumbnailIdeas: post.thumbnailIdeas ?? [],
     status: post.status,
   };
 }
