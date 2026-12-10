@@ -161,6 +161,30 @@ describe('POST /jobs', () => {
   });
 });
 
+describe('brand voice in job input', () => {
+  const voice = { tone: 'Warm', samplePhrases: ['Real talk:'], wordsToAvoid: ['hustle'] };
+  const saveVoice = (body) =>
+    request(app).put('/profile/voice').set('Authorization', alice.auth).send(body).expect(200);
+
+  test('plan and repurpose jobs snapshot the saved voice', async () => {
+    await saveVoice(voice);
+    const plan = await createJob({ type: 'plan' }).expect(201);
+    const repurpose = await createJob({ type: 'repurpose', text: 'Transcript' }).expect(201);
+
+    assert.deepEqual(plan.body.job.input.voice, voice);
+    assert.deepEqual(repurpose.body.job.input.voice, voice);
+  });
+
+  test('jobs have no voice when none is set or it is empty', async () => {
+    const before = await createJob({ type: 'plan' }).expect(201);
+    assert.equal('voice' in before.body.job.input, false);
+
+    await saveVoice({});
+    const after = await createJob({ type: 'repurpose', text: 'Transcript' }).expect(201);
+    assert.equal('voice' in after.body.job.input, false);
+  });
+});
+
 describe('GET /jobs/:id', () => {
   test('returns the job to its owner', async () => {
     const created = await createJob({ type: 'plan' }).expect(201);

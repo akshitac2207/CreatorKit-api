@@ -2,6 +2,13 @@ import { isValidObjectId } from 'mongoose';
 import { Job, User } from '../models/index.js';
 import { ValidationError, readText, readPlatforms } from '../utils/validate.js';
 import { getStorage, isOwnKey, MAX_UPLOAD_BYTES } from '../storage/index.js';
+import { loadVoiceInput } from './voice.controller.js';
+
+// Adds the user's brand voice, when set, so every agent prompt can use it.
+async function withVoice(userId, input) {
+  const voice = await loadVoiceInput(userId);
+  return voice ? { ...input, voice } : input;
+}
 
 // Types the API accepts today; 'review' arrives with Phase 4.
 const CREATABLE_TYPES = ['plan', 'repurpose'];
@@ -39,7 +46,7 @@ async function buildPlanInput(userId, body) {
   if (!input.niche || !input.goal) {
     throw new ValidationError('Set a niche and goal in your profile first');
   }
-  return input;
+  return withVoice(userId, input);
 }
 
 function readCount(value) {
@@ -75,13 +82,13 @@ async function buildRepurposeInput(userId, body) {
   const user = isValidObjectId(userId) ? await User.findById(userId).lean() : null;
   if (!user) throw new NotFoundError('User not found');
 
-  return {
+  return withVoice(userId, {
     count,
     niche: user.niche ?? '',
     goal: user.goal ?? '',
     platforms: user.platforms ?? [],
     ...source,
-  };
+  });
 }
 
 export async function createJob(req, res) {

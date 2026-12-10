@@ -58,3 +58,25 @@ export function readHashtags(value) {
   }
   return tags;
 }
+
+// Trims items, drops empty ones and case-insensitive duplicates (first spelling wins).
+export function readStringList(value, field, { maxItems, maxLength }) {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+    throw new ValidationError(`${field} must be an array of strings`);
+  }
+  const seen = new Set();
+  const items = [];
+  for (const raw of value) {
+    const item = raw.trim();
+    if (!item || seen.has(item.toLowerCase())) continue;
+    if (item.length > maxLength) {
+      throw new ValidationError(`each item in ${field} must be at most ${maxLength} characters`);
+    }
+    seen.add(item.toLowerCase());
+    items.push(item);
+  }
+  if (items.length > maxItems) {
+    throw new ValidationError(`${field} can have at most ${maxItems} items`);
+  }
+  return items;
+}
