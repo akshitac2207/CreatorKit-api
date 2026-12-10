@@ -3,6 +3,7 @@ import { Job, User } from '../models/index.js';
 import { ValidationError, readText, readPlatforms } from '../utils/validate.js';
 import { getStorage, isOwnKey, MAX_UPLOAD_BYTES } from '../storage/index.js';
 import { loadVoiceInput } from './voice.controller.js';
+import { buildReviewSnapshot } from './reviewInput.js';
 
 // Adds the user's brand voice, when set, so every agent prompt can use it.
 async function withVoice(userId, input) {
@@ -10,8 +11,7 @@ async function withVoice(userId, input) {
   return voice ? { ...input, voice } : input;
 }
 
-// Types the API accepts today; 'review' arrives with Phase 4.
-const CREATABLE_TYPES = ['plan', 'repurpose'];
+const CREATABLE_TYPES = ['plan', 'repurpose', 'review'];
 const MAX_SOURCE_TEXT = 50_000;
 export const REPURPOSE_COUNT = { min: 3, max: 10, default: 5 };
 
@@ -91,6 +91,24 @@ async function buildRepurposeInput(userId, body) {
   });
 }
 
+// A review job snapshots the last 7 days of posts and logs. It is created even with no
+// logs: the agents service then answers "log some results first".
+async function buildReviewInput(userId) {
+  const user = isValidObjectId(userId) ? await User.findById(userId).lean() : null;
+  if (!user) throw new NotFoundError('User not found');
+
+  const snapshot = await buildReviewSnapshot(userId);
+  return withVoice(userId, {
+    window: snapshot.window,
+    niche: user.niche ?? '',
+    goal: user.goal ?? '',
+    platforms: user.platforms ?? [],
+    posts: snapshot.posts,
+  });
+}
+
+const BUILD_INPUT = { plan: buildPlanInput, repurpose: buildRepurposeInput, review: buildReviewInput };
+
 export async function createJob(req, res) {
   const body = req.body ?? {};
   const { type } = body;
@@ -100,10 +118,7 @@ export async function createJob(req, res) {
     if (!CREATABLE_TYPES.includes(type)) {
       throw new ValidationError(`type must be one of: ${CREATABLE_TYPES.join(', ')}`);
     }
-    input =
-      type === 'plan'
-        ? await buildPlanInput(req.userId, body)
-        : await buildRepurposeInput(req.userId, body);
+    input = await BUILD_INPUT[type](req.userId, body);
   } catch (err) {
     if (err instanceof ValidationError) return res.status(400).json({ error: err.message });
     if (err instanceof NotFoundError) return res.status(404).json({ error: err.message });

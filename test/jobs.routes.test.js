@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import request from 'supertest';
 import { Types } from 'mongoose';
 import app from '../src/app.js';
-import { Job, User } from '../src/models/index.js';
+import { AnalyticsLog, CalendarEntry, Job, Post, User } from '../src/models/index.js';
 import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
 import { setStorageForTests } from '../src/storage/index.js';
 
@@ -144,7 +144,6 @@ describe('POST /jobs', () => {
     ['empty text', { type: 'repurpose', text: '   ' }],
     ['non-string text', { type: 'repurpose', text: 42 }],
     ['over-long text', { type: 'repurpose', text: 'x'.repeat(50_001) }],
-    ['review type', { type: 'review' }],
     ['unknown type', { type: 'nope' }],
     ['missing type', {}],
   ]) {
@@ -224,5 +223,92 @@ describe('GET /jobs/:id', () => {
 
   test('requires a token', async () => {
     await request(app).get(`/jobs/${new Types.ObjectId()}`).expect(401);
+  });
+});
+
+describe('review jobs', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const ago = (days) => new Date(Date.now() - days * DAY);
+  const makePost = (userId, idea, extra = {}) =>
+    Post.create({ userId, idea, hook: `Hook: ${idea}`, caption: 'c'.repeat(400), status: 'published', ...extra });
+  const logFor = (post, loggedAt, views, extra = {}) =>
+    AnalyticsLog.create({ userId: post.userId, postId: post._id, views, likes: 10, comments: 2, loggedAt, ...extra });
+
+  test('snapshot the last 7 days of posts and logs, the profile and the voice', async () => {
+    await request(app)
+      .put('/profile/voice')
+      .set('Authorization', alice.auth)
+      .send({ tone: 'Warm', samplePhrases: [], wordsToAvoid: ['hustle'] })
+      .expect(200);
+    const logged = await makePost(alice.userId, 'Warm-up myths');
+    const scheduledOnly = await makePost(alice.userId, 'Desk stretches', { status: 'scheduled' });
+    const old = await makePost(alice.userId, 'Old post');
+    await logFor(logged, ago(10), 50); // outside the window
+    await logFor(logged, ago(3), 300, { notes: 'Slow start' });
+    await logFor(logged, ago(1), 1200);
+    await logFor(old, ago(9), 999);
+    const scheduledAt = ago(2);
+    await CalendarEntry.create({ userId: alice.userId, postId: scheduledOnly._id, scheduledAt });
+    await CalendarEntry.create({ userId: alice.userId, postId: old._id, scheduledAt: ago(12) });
+
+    const bob = await registerUser('bob@example.com');
+    const bobPost = await makePost(bob.userId, 'Bob post');
+    await logFor(bobPost, ago(1), 5000);
+
+    const res = await createJob({ type: 'review' }).expect(201);
+    const { input } = res.body.job;
+
+    assert.equal(res.body.job.type, 'review');
+    assert.equal(res.body.job.status, 'queued');
+    assert.deepEqual([input.niche, input.goal, input.platforms], [profile.niche, profile.goal, profile.platforms]);
+    assert.deepEqual(input.voice, { tone: 'Warm', samplePhrases: [], wordsToAvoid: ['hustle'] });
+    const span = new Date(input.window.to) - new Date(input.window.from);
+    assert.equal(span, 7 * DAY);
+
+    assert.deepEqual(input.posts.map((p) => p.idea), ['Warm-up myths', 'Desk stretches']);
+    const [first, second] = input.posts;
+    assert.equal(first.postId, String(logged._id));
+    assert.equal(first.hook, 'Hook: Warm-up myths');
+    assert.equal(first.caption.length, 300);
+    assert.equal(first.scheduledAt, null);
+    assert.deepEqual(first.logs.map((l) => [l.views, l.likes, l.comments, l.notes]), [
+      [300, 10, 2, 'Slow start'],
+      [1200, 10, 2, null],
+    ]);
+    assert.deepEqual(second.logs, []);
+    assert.equal(second.status, 'scheduled');
+    assert.equal(second.scheduledAt, scheduledAt.toISOString());
+  });
+
+  test('is created with no posts when nothing was logged or scheduled this week', async () => {
+    const res = await createJob({ type: 'review' }).expect(201);
+    assert.deepEqual(res.body.job.input.posts, []);
+    assert.equal('voice' in res.body.job.input, false);
+  });
+
+  test('works without a profile and ignores body fields', async () => {
+    const carol = await registerUser('carol@example.com', false);
+    const res = await createJob({ type: 'review', posts: [{ idea: 'injected' }] }, carol.auth).expect(201);
+    assert.deepEqual(res.body.job.input.posts, []);
+    assert.equal(res.body.job.input.niche, '');
+  });
+
+  test('keeps at most 30 posts and 10 logs per post, preferring logged posts', async () => {
+    const posts = await Post.insertMany(
+      Array.from({ length: 32 }, (_, i) => ({ userId: alice.userId, idea: `Post ${i}`, hook: 'h', status: 'published' })),
+    );
+    await AnalyticsLog.insertMany(
+      Array.from({ length: 12 }, (_, i) => ({
+        userId: alice.userId, postId: posts[0]._id, views: i, likes: 0, comments: 0, loggedAt: ago(5 - i * 0.1),
+      })),
+    );
+    await CalendarEntry.insertMany(
+      posts.map((p, i) => ({ userId: alice.userId, postId: p._id, scheduledAt: ago(6 - i * 0.1) })),
+    );
+
+    const { input } = (await createJob({ type: 'review' }).expect(201)).body.job;
+    assert.equal(input.posts.length, 30);
+    assert.equal(input.posts[0].postId, String(posts[0]._id));
+    assert.deepEqual(input.posts[0].logs.map((l) => l.views), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
 });
