@@ -80,3 +80,11 @@ export function readStringList(value, field, { maxItems, maxLength }) {
   }
   return items;
 }
+
+// A whole number >= 0 (views, likes, comments). Strings like "12" are rejected.
+export function readCount(value, field) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new ValidationError(`${field} must be a whole number of 0 or more`);
+  }
+  return value;
+}

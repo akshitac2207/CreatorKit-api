@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Types } from 'mongoose';
-import { User, Job, Post, CalendarEntry } from '../src/models/index.js';
+import { User, Job, Post, CalendarEntry, AnalyticsLog } from '../src/models/index.js';
 
 const id = () => new Types.ObjectId();
 
@@ -69,4 +69,18 @@ test('CalendarEntry requires userId, postId and scheduledAt', async () => {
 
   const entry = new CalendarEntry({ userId: id(), postId: id(), scheduledAt: new Date() });
   assert.equal(await errorsOf(entry), null);
+});
+
+test('AnalyticsLog requires ids and whole, non-negative counts; loggedAt defaults to now', async () => {
+  assert.equal(AnalyticsLog.collection.collectionName, 'analyticsLogs');
+  const errors = await errorsOf(new AnalyticsLog({}));
+  for (const field of ['userId', 'postId', 'views', 'likes', 'comments']) assert.ok(errors[field], field);
+
+  const log = new AnalyticsLog({ userId: id(), postId: id(), views: 10, likes: 2, comments: 0 });
+  assert.equal(await errorsOf(log), null);
+  assert.ok(log.loggedAt instanceof Date);
+
+  const bad = await errorsOf(new AnalyticsLog({ userId: id(), postId: id(), views: -1, likes: 1.5, comments: 0 }));
+  assert.ok(bad.views);
+  assert.ok(bad.likes);
 });

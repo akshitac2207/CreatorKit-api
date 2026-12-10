@@ -5,6 +5,7 @@ import profileRoutes from './profile.routes.js';
 import jobsRoutes from './jobs.routes.js';
 import calendarRoutes from './calendar.routes.js';
 import uploadsRoutes from './uploads.routes.js';
+import analyticsRoutes from './analytics.routes.js';
 
 const router = Router();
 
@@ -14,5 +15,6 @@ router.use('/profile', profileRoutes);
 router.use('/jobs', jobsRoutes);
 router.use('/calendar', calendarRoutes);
 router.use('/uploads', uploadsRoutes);
+router.use('/analytics', analyticsRoutes);
 
 export default router;
