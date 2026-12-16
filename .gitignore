@@ -1,0 +1,24 @@
+# Env files (keep the example)
+.env
+.env.*
+!.env.example
+
+# Dependencies and virtualenvs
+node_modules/
+.venv/
+venv/
+
+# Local stand-in for the S3 bucket
+local-storage/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Build and test output
+dist/
+build/
+coverage/
+*.log
