@@ -4,13 +4,17 @@ import { env } from './config/env.js';
 
 const app = express();
 
+// CORS: echo back only origins listed in CORS_ORIGIN. Requests without an Origin header
+// (curl, the mobile app) are not browser cross-origin calls and pass through unchanged.
 app.use((req, res, next) => {
-  const allowedOrigin = env.corsOrigin;
-  if (req.get('Origin') === allowedOrigin) {
-    res.set('Access-Control-Allow-Origin', allowedOrigin);
-    res.set('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const origin = req.get('Origin');
+  if (origin) {
     res.vary('Origin');
+    if (env.corsOrigins.includes(origin)) {
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    }
   }
 
   if (req.method === 'OPTIONS') return res.sendStatus(204);

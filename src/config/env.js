@@ -22,9 +22,14 @@ export const env = {
   get jwtExpiresIn() {
     return process.env.JWT_EXPIRES_IN ?? '7d';
   },
-  // The one browser origin allowed to call the API directly (the web app).
-  get corsOrigin() {
-    return process.env.CORS_ORIGIN || 'http://localhost:5173';
+  // Browser origins allowed to call the API (CORS), from a comma-separated CORS_ORIGIN.
+  // "*" is ignored: only origins named in the list are allowed.
+  get corsOrigins() {
+    const origins = (process.env.CORS_ORIGIN ?? '')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter((origin) => origin && origin !== '*');
+    return origins.length ? origins : ['http://localhost:5173'];
   },
   // Uploads go to S3 when S3_BUCKET is set, otherwise to a local folder.
   get s3Bucket() {
