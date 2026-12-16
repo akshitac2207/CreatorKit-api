@@ -1,7 +1,21 @@
 import express from 'express';
 import routes from './routes/index.js';
+import { env } from './config/env.js';
 
 const app = express();
+
+app.use((req, res, next) => {
+  const allowedOrigin = env.corsOrigin;
+  if (req.get('Origin') === allowedOrigin) {
+    res.set('Access-Control-Allow-Origin', allowedOrigin);
+    res.set('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.vary('Origin');
+  }
+
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
 // Room for a 50,000-character transcript in a repurpose job.
 app.use(express.json({ limit: '256kb' }));
