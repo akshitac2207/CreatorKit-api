@@ -63,7 +63,8 @@ To switch a code off, set `active` to `false` on its document.
 Account data, for the signed-in user:
 
 - `GET /me/export` returns their data as JSON (profile, brand voice, jobs, posts, calendar
-  entries, analytics logs, uploaded file keys). It never includes the password hash.
+  entries, analytics logs). It reads only MongoDB, not the uploaded files, and never includes the
+  password hash.
 - `DELETE /me` with `{ "password": "..." }` deletes the account, all of those records, the uploaded
   files (S3 or local) and the Redis counters, and returns 204. A wrong password is a 403 and
   deletes nothing. The password is never logged. Tokens issued before the deletion stop working

@@ -11,20 +11,20 @@ async function loadUser(userId) {
   return isValidObjectId(userId) ? User.findById(userId).lean() : null;
 }
 
-// GET /me/export: everything stored about the caller, as JSON. The password hash is never
-// selected, and the user fields are listed explicitly.
+// GET /me/export: the caller's data in MongoDB, as JSON. It reads only MongoDB, never storage,
+// so it works without S3 access. The password hash is never selected, and the user fields are
+// listed explicitly.
 export async function exportMe(req, res) {
   const user = await loadUser(req.userId);
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   const where = { userId: user._id };
-  const [brandVoice, jobs, posts, calendarEntries, analyticsLogs, uploads] = await Promise.all([
+  const [brandVoice, jobs, posts, calendarEntries, analyticsLogs] = await Promise.all([
     BrandVoice.findOne(where).lean(),
     Job.find(where).sort({ createdAt: 1 }).lean(),
     Post.find(where).sort({ createdAt: 1 }).lean(),
     CalendarEntry.find(where).sort({ scheduledAt: 1 }).lean(),
     AnalyticsLog.find(where).sort({ loggedAt: 1 }).lean(),
-    getStorage().list(uploadPrefix(req.userId)),
   ]);
 
   res.json({
@@ -45,7 +45,6 @@ export async function exportMe(req, res) {
     posts,
     calendarEntries,
     analyticsLogs,
-    uploads,
   });
 }
 

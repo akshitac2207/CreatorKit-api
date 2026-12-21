@@ -48,7 +48,6 @@ describe('GET /me/export', () => {
 
   test("returns the caller's own data and no password hash", async () => {
     const seeded = await seedUserData(alice.userId, 'alice');
-    await storage.write(`uploads/${alice.userId}/11111111-1111-1111-1111-111111111111.txt`, 'hello');
 
     const res = await request(app).get('/me/export').set('Authorization', alice.auth).expect(200);
     const body = res.body;
@@ -62,7 +61,6 @@ describe('GET /me/export', () => {
     assert.deepEqual(body.posts.map((p) => p._id), [String(seeded.post._id)]);
     assert.equal(body.calendarEntries.length, 1);
     assert.equal(body.analyticsLogs[0].notes, 'notes alice');
-    assert.deepEqual(body.uploads, [`uploads/${alice.userId}/11111111-1111-1111-1111-111111111111.txt`]);
 
     const text = JSON.stringify(body);
     assert.equal(text.includes('passwordHash'), false);
@@ -72,20 +70,34 @@ describe('GET /me/export', () => {
   test("never includes another user's data", async () => {
     await seedUserData(alice.userId, 'alice');
     await seedUserData(bob.userId, 'bob');
-    await storage.write(`uploads/${bob.userId}/22222222-2222-2222-2222-222222222222.txt`, 'bob');
 
     const res = await request(app).get('/me/export').set('Authorization', alice.auth).expect(200);
     const text = JSON.stringify(res.body);
     assert.equal(text.includes('bob'), false);
-    assert.equal(res.body.uploads.length, 0);
     assert.equal(res.body.jobs.length, 1);
+  });
+
+  test('makes no storage call, so it works without S3 access', async () => {
+    await seedUserData(alice.userId, 'alice');
+    const forbidden = new Proxy({}, {
+      get(_, prop) {
+        throw new Error(`export touched storage: ${String(prop)}`);
+      },
+    });
+    setStorageForTests(forbidden);
+    try {
+      const res = await request(app).get('/me/export').set('Authorization', alice.auth).expect(200);
+      assert.equal(res.body.jobs.length, 1);
+      assert.equal('uploads' in res.body, false);
+    } finally {
+      setStorageForTests(storage);
+    }
   });
 
   test('works for a user with no data yet', async () => {
     const res = await request(app).get('/me/export').set('Authorization', bob.auth).expect(200);
     assert.equal(res.body.brandVoice, null);
     assert.deepEqual(res.body.jobs, []);
-    assert.deepEqual(res.body.uploads, []);
   });
 });
 
