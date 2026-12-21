@@ -2,12 +2,16 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
 import app from '../src/app.js';
+import { setRedisForTests } from '../src/config/redis.js';
+
+setRedisForTests(null); // never reach for a real Redis from a .env file
 
 test('GET /health returns ok', async () => {
   const res = await request(app).get('/health');
   assert.equal(res.status, 200);
   assert.equal(res.body.status, 'ok');
   assert.ok(['up', 'down'].includes(res.body.db));
+  assert.equal(res.body.redis, 'disabled');
 });
 
 test('unknown route returns 404 JSON', async () => {

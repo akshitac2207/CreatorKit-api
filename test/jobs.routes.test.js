@@ -6,8 +6,10 @@ import app from '../src/app.js';
 import { AnalyticsLog, CalendarEntry, Job, Post, User } from '../src/models/index.js';
 import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
 import { setStorageForTests } from '../src/storage/index.js';
+import { setRedisForTests } from '../src/config/redis.js';
 
 process.env.JWT_SECRET = 'test-secret';
+setRedisForTests(null); // these tests run without Redis, even if .env sets REDIS_URL
 
 const profile = { niche: 'Home fitness', goal: 'Grow to 10k followers', platforms: ['tiktok', 'youtube'] };
 
