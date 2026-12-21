@@ -1,4 +1,5 @@
 import { isValidObjectId } from 'mongoose';
+import { withRedis } from '../config/redis.js';
 import { Job, User } from '../models/index.js';
 import { ValidationError, readText, readPlatforms } from '../utils/validate.js';
 import { getStorage, isOwnKey, MAX_UPLOAD_BYTES } from '../storage/index.js';
@@ -126,6 +127,8 @@ export async function createJob(req, res) {
   }
 
   const job = await Job.create({ userId: req.userId, type, input });
+  // Best effort: MongoDB is the source of truth, so a Redis failure never fails the request.
+  await withRedis((redis) => redis.lpush(`jobs:${type}`, job.id));
 
   res.status(201).location(`/jobs/${job.id}`).json({ job: publicJob(job) });
 }
