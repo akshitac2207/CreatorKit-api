@@ -16,6 +16,8 @@ let server;
 let dbPath;
 
 export async function startTestDB() {
+  // Tests register users freely; invite tests turn this back on for themselves.
+  process.env.REQUIRE_INVITE = 'false';
   await mkdir(DATA_ROOT, { recursive: true });
   dbPath = await mkdtemp(path.join(DATA_ROOT, 'run-'));
   server = await MongoMemoryServer.create({ instance: { dbPath } });

@@ -10,7 +10,8 @@
     "test": "node --test",
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "invite:create": "node scripts/create-invite.js"
   },
   "keywords": [],
   "author": "",

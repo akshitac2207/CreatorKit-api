@@ -53,6 +53,14 @@ export const env = {
   get rateLimitJobsPerDay() {
     return positiveInt(process.env.RATE_LIMIT_JOBS_PER_DAY, 30);
   },
+  // Registration needs an invite code unless REQUIRE_INVITE=false.
+  get requireInvite() {
+    return process.env.REQUIRE_INVITE !== 'false';
+  },
+  // Stored on the user with the time they agreed; bump it when the terms change.
+  get consentVersion() {
+    return process.env.CONSENT_VERSION || '1';
+  },
   get uploadDir() {
     return process.env.LOCAL_UPLOAD_DIR || DEFAULT_UPLOAD_DIR;
   },
