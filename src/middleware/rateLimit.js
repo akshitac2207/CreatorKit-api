@@ -37,3 +37,23 @@ export async function limitJobCreation(req, res, next) {
     error: `Too many jobs: you can start at most ${blocked.max} per ${blocked.label}. Try again in ${blocked.secondsLeft} seconds.`,
   });
 }
+
+export const AUTH_LIMIT = { max: 10, windowSeconds: 15 * 60 };
+
+/**
+ * Limits one auth endpoint ("register" or "login") per client IP: 10 requests per 15 minutes
+ * for each endpoint. Skipped without Redis. Behind a proxy, set Express "trust proxy" so
+ * req.ip is the client and not the proxy.
+ */
+export const limitAuthByIp = (name) => async (req, res, next) => {
+  const blocked = await withRedis(async (redis) => {
+    const { count, secondsLeft } = await hit(redis, `ratelimit:auth:${name}:${req.ip}`, AUTH_LIMIT.windowSeconds);
+    return count > AUTH_LIMIT.max ? secondsLeft : null;
+  });
+
+  if (!blocked) return next();
+  res.set('Retry-After', String(blocked));
+  res.status(429).json({
+    error: `Too many ${name} attempts from this address. Try again in ${Math.ceil(blocked / 60)} minutes.`,
+  });
+};
