@@ -9,7 +9,7 @@ in MongoDB, [CreatorKit-agents](https://github.com/hansikhagarine31/CreatorKit-a
 up and writes the result back, and the client polls `GET /jobs/:id`. The web client is
 [CreatorKit-web](https://github.com/hansikhagarine31/CreatorKit-web).
 
-Routes: `/health`, `/auth`, `/profile`, `/jobs`, `/calendar`, `/uploads`, `/analytics`.
+Routes: `/health`, `/auth`, `/me`, `/profile`, `/jobs`, `/calendar`, `/uploads`, `/analytics`.
 
 ## Setup
 
@@ -34,6 +34,8 @@ Set in `.env` (see `.env.example`). Never commit `.env`.
 | `JWT_EXPIRES_IN` | | `7d` | Login token lifetime. |
 | `NODE_ENV` | | `development` | |
 | `PORT` | | `4000` | Port the API listens on. |
+| `REQUIRE_INVITE` | | `true` | `POST /auth/register` needs a valid `inviteCode`. Set `false` to allow open sign-up. |
+| `CONSENT_VERSION` | | `1` | Version of the terms stored on the user, with `consentAt`, when they register. Change it when the terms change. |
 | `CORS_ORIGIN` | | `http://localhost:5173` | Comma-separated browser origins allowed to call the API. `*` is not accepted. Requests without an `Origin` header (curl, mobile app) are always served. |
 | `S3_BUCKET` | | (empty) | With a bucket set, uploads go straight to S3 with a presigned URL; the bucket needs a CORS rule allowing `PUT` from the web origin. Empty: files are stored in `LOCAL_UPLOAD_DIR`. |
 | `AWS_REGION` | | `us-east-1` | Region of the S3 bucket. |
@@ -43,11 +45,37 @@ Set in `.env` (see `.env.example`). Never commit `.env`.
 | `RATE_LIMIT_JOBS_PER_DAY` | | `30` | Max `POST /jobs` per user per day (needs Redis). |
 | `LOCAL_UPLOAD_DIR` | | `../local-storage` | Folder for uploads when `S3_BUCKET` is empty. The default is a `local-storage` folder next to this repo's folder; the agents service must read the same folder, so set the same absolute path in both if the repos are not cloned side by side. |
 
+## Pilot access
+
+Registration takes `email`, `password`, `consent` (must be `true`) and, while `REQUIRE_INVITE` is on,
+an `inviteCode`. Unknown, inactive or used-up codes get a 403 with a message saying which. Each
+sign-up uses one code use atomically, so a code never goes past its `maxUses`.
+
+Create a code (it prints 8 characters; stored in the `inviteCodes` collection, which uses the
+`MONGODB_URI` from `.env`):
+
+```sh
+npm run invite:create -- --uses 5 --note "batch 1"
+```
+
+To switch a code off, set `active` to `false` on its document.
+
+Account data, for the signed-in user:
+
+- `GET /me/export` returns their data as JSON (profile, brand voice, jobs, posts, calendar
+  entries, analytics logs, uploaded file keys). It never includes the password hash.
+- `DELETE /me` with `{ "password": "..." }` deletes the account, all of those records, the uploaded
+  files (S3 or local) and the Redis counters, and returns 204. A wrong password is a 403 and
+  deletes nothing. The password is never logged. Tokens issued before the deletion stop working
+  (401).
+
 ## Redis (optional)
 
 Redis adds two things: after `POST /jobs` saves a job in MongoDB, its id is pushed to the list
 `jobs:<type>` (`plan`, `repurpose`, `review`), and each user is limited to 5 jobs a minute and
-30 a day. MongoDB stays the source of truth. Without Redis there is no limiting and no lists.
+30 a day. `POST /auth/register` and `POST /auth/login` are each limited to 10 requests per
+15 minutes per IP address (behind a proxy, set Express "trust proxy" so the client IP is used). MongoDB
+stays the source of truth. Without Redis there is no limiting and no lists.
 
 ```sh
 docker compose up -d redis     # redis:7-alpine on 127.0.0.1:6379, 100 MB, allkeys-lru
