@@ -38,7 +38,25 @@ Set in `.env` (see `.env.example`). Never commit `.env`.
 | `S3_BUCKET` | | (empty) | With a bucket set, uploads go straight to S3 with a presigned URL; the bucket needs a CORS rule allowing `PUT` from the web origin. Empty: files are stored in `LOCAL_UPLOAD_DIR`. |
 | `AWS_REGION` | | `us-east-1` | Region of the S3 bucket. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | | | AWS credentials for S3, if not provided by the environment. |
+| `REDIS_URL` | | (empty) | Optional Redis, e.g. `redis://localhost:6379`. Enables the `jobs:<type>` lists and per-user rate limits on `POST /jobs`. Unset or unreachable: one warning is logged and the API runs without them. |
+| `RATE_LIMIT_JOBS_PER_MINUTE` | | `5` | Max `POST /jobs` per user per minute (needs Redis). Over the limit: 429 with `Retry-After`. |
+| `RATE_LIMIT_JOBS_PER_DAY` | | `30` | Max `POST /jobs` per user per day (needs Redis). |
 | `LOCAL_UPLOAD_DIR` | | `../local-storage` | Folder for uploads when `S3_BUCKET` is empty. The default is a `local-storage` folder next to this repo's folder; the agents service must read the same folder, so set the same absolute path in both if the repos are not cloned side by side. |
+
+## Redis (optional)
+
+Redis adds two things: after `POST /jobs` saves a job in MongoDB, its id is pushed to the list
+`jobs:<type>` (`plan`, `repurpose`, `review`), and each user is limited to 5 jobs a minute and
+30 a day. MongoDB stays the source of truth. Without Redis there is no limiting and no lists.
+
+```sh
+docker compose up -d redis     # redis:7-alpine on 127.0.0.1:6379, 100 MB, allkeys-lru
+# then in .env:
+# REDIS_URL=redis://localhost:6379
+docker compose down            # stop it
+```
+
+`GET /health` reports `redis`: `up`, `down` or `disabled` (no `REDIS_URL`).
 
 ## Run
 
