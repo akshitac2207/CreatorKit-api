@@ -1,5 +1,6 @@
 import { env, assertEnv } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
+import { closeRedis } from './config/redis.js';
 import './models/index.js';
 import app from './app.js';
 
@@ -20,6 +21,7 @@ async function shutdown(signal) {
   console.log(`${signal} received, shutting down`);
   server.close();
   await disconnectDB();
+  await closeRedis();
   process.exit(0);
 }
 
