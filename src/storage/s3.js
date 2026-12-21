@@ -1,4 +1,10 @@
-import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectsCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 export const PRESIGN_SECONDS = 5 * 60;
@@ -25,6 +31,32 @@ export class S3Storage {
     } catch (err) {
       if (err?.name === 'NotFound' || err?.$metadata?.httpStatusCode === 404) return null;
       throw err;
+    }
+  }
+
+  /** Keys of the objects under a prefix such as "uploads/<userId>/" (all pages). */
+  async list(prefix) {
+    const keys = [];
+    let token;
+    do {
+      const page = await this.client.send(
+        new ListObjectsV2Command({ Bucket: this.bucket, Prefix: prefix, ContinuationToken: token }),
+      );
+      for (const item of page.Contents ?? []) keys.push(item.Key);
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+    return keys;
+  }
+
+  /** Deletes every object under a prefix, up to 1000 keys per request. */
+  async deletePrefix(prefix) {
+    const keys = await this.list(prefix);
+    for (let i = 0; i < keys.length; i += 1000) {
+      const batch = keys.slice(i, i + 1000).map((Key) => ({ Key }));
+      const res = await this.client.send(
+        new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: batch, Quiet: true } }),
+      );
+      if (res?.Errors?.length) throw new Error(`Could not delete ${res.Errors.length} uploaded files`);
     }
   }
 }

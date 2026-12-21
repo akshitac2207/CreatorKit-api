@@ -1,4 +1,4 @@
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 // Development stand-in for S3: files live under one folder that agents/ also reads.
@@ -38,5 +38,22 @@ export class LocalStorage {
       if (err.code === 'ENOENT') return null;
       throw err;
     }
+  }
+
+  /** Keys of the files under a prefix such as "uploads/<userId>/". */
+  async list(prefix) {
+    const dir = this.pathFor(prefix.replace(/\/$/, ''));
+    try {
+      const entries = await readdir(dir, { withFileTypes: true });
+      return entries.filter((e) => e.isFile()).map((e) => `${prefix.replace(/\/$/, '')}/${e.name}`);
+    } catch (err) {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  /** Deletes every file under a prefix; no error if there are none. */
+  async deletePrefix(prefix) {
+    await rm(this.pathFor(prefix.replace(/\/$/, '')), { recursive: true, force: true });
   }
 }
