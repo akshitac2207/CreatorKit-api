@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url';
 // Repo-root local-storage/ (a stand-in for the S3 bucket), shared with agents/.
 const DEFAULT_UPLOAD_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../local-storage');
 
+function positiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
 // Getters read process.env on access, so tests can set variables before use.
 export const env = {
   get nodeEnv() {
@@ -37,6 +42,16 @@ export const env = {
   },
   get awsRegion() {
     return process.env.AWS_REGION || 'us-east-1';
+  },
+  // Redis is optional: unset means no job lists and no rate limiting.
+  get redisUrl() {
+    return process.env.REDIS_URL || null;
+  },
+  get rateLimitJobsPerMinute() {
+    return positiveInt(process.env.RATE_LIMIT_JOBS_PER_MINUTE, 5);
+  },
+  get rateLimitJobsPerDay() {
+    return positiveInt(process.env.RATE_LIMIT_JOBS_PER_DAY, 30);
   },
   get uploadDir() {
     return process.env.LOCAL_UPLOAD_DIR || DEFAULT_UPLOAD_DIR;
