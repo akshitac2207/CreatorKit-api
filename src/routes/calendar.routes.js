@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth.js';
+import { requireUser } from '../middleware/auth.js';
 import {
   deleteEntry,
   listDue,
@@ -10,7 +10,7 @@ import {
 
 const router = Router();
 
-router.use(requireAuth);
+router.use(requireUser);
 router.get('/', listEntries);
 router.post('/', scheduleEntries);
 router.get('/due', listDue);

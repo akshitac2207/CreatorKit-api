@@ -86,8 +86,8 @@ describe('PUT /profile', () => {
     });
   }
 
-  test('returns 404 when the user no longer exists', async () => {
+  test('returns 401 when the user no longer exists', async () => {
     await User.findByIdAndDelete(userId);
-    await put({ niche: 'fitness' }).expect(404);
+    await put({ niche: 'fitness' }).expect(401);
   });
 });

@@ -156,9 +156,9 @@ describe('POST /jobs', () => {
     });
   }
 
-  test('returns 404 when the user no longer exists', async () => {
+  test('returns 401 when the user no longer exists', async () => {
     await User.findByIdAndDelete(alice.userId);
-    await createJob({ type: 'plan' }).expect(404);
+    await createJob({ type: 'plan' }).expect(401);
   });
 });
 

@@ -8,6 +8,7 @@ import { LocalStorage } from '../src/storage/local.js';
 import { setStorageForTests } from '../src/storage/index.js';
 import { setRedisForTests } from '../src/config/redis.js';
 import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
+import { User } from '../src/models/index.js';
 import { registerUser, seedUserData } from './helpers/seed.js';
 
 process.env.JWT_SECRET = 'test-secret';
@@ -83,5 +84,24 @@ describe('GET /me/export', () => {
     assert.equal(res.body.brandVoice, null);
     assert.deepEqual(res.body.jobs, []);
     assert.deepEqual(res.body.uploads, []);
+  });
+});
+
+describe('a token for a deleted account', () => {
+  test('is rejected with 401 on every authenticated route', async () => {
+    await User.deleteOne({ _id: alice.userId });
+    for (const [method, url] of [
+      ['get', '/me/export'],
+      ['get', '/profile/voice'],
+      ['put', '/profile/voice'],
+      ['put', '/profile'],
+      ['post', '/jobs'],
+      ['post', '/uploads'],
+      ['get', '/calendar'],
+      ['get', '/analytics'],
+    ]) {
+      const res = await request(app)[method](url).set('Authorization', alice.auth).send({});
+      assert.equal(res.status, 401, `${method} ${url}`);
+    }
   });
 });
