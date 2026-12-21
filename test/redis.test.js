@@ -14,7 +14,7 @@ let alice;
 let bob;
 
 async function registerUser(email) {
-  const res = await request(app).post('/auth/register').send({ email, password: 'correct-horse' }).expect(201);
+  const res = await request(app).post('/auth/register').send({ email, password: 'correct-horse', consent: true }).expect(201);
   const auth = `Bearer ${res.body.token}`;
   await request(app).put('/profile').set('Authorization', auth).send(profile).expect(200);
   return { auth, userId: res.body.user.id };

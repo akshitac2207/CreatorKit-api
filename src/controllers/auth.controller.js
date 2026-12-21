@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { env } from '../config/env.js';
 import { User } from '../models/index.js';
 import { signToken } from '../utils/jwt.js';
 import { publicUser } from '../utils/publicUser.js';
@@ -22,6 +23,9 @@ export async function register(req, res) {
   if (password.length < MIN_PASSWORD) {
     return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD} characters` });
   }
+  if (req.body?.consent !== true) {
+    return res.status(400).json({ error: 'You must accept the terms to register (consent must be true)' });
+  }
   if (await User.exists({ email })) {
     return res.status(409).json({ error: 'Email is already registered' });
   }
@@ -29,7 +33,12 @@ export async function register(req, res) {
   let user;
   try {
     const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-    user = await User.create({ email, passwordHash });
+    user = await User.create({
+      email,
+      passwordHash,
+      consentAt: new Date(),
+      consentVersion: env.consentVersion,
+    });
   } catch (err) {
     if (err.code === 11000) {
       return res.status(409).json({ error: 'Email is already registered' });

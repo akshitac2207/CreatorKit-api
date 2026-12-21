@@ -7,6 +7,9 @@ const userSchema = new Schema(
     niche: { type: String },
     goal: { type: String },
     platforms: { type: [String], default: [] },
+    // When the user agreed to the terms, and which version of them.
+    consentAt: { type: Date },
+    consentVersion: { type: String },
   },
   { timestamps: true, collection: 'users' },
 );

@@ -14,7 +14,7 @@ const DAY = 24 * HOUR;
 async function registerUser(email) {
   const res = await request(app)
     .post('/auth/register')
-    .send({ email, password: 'correct-horse' })
+    .send({ email, password: 'correct-horse', consent: true })
     .expect(201);
   return { auth: `Bearer ${res.body.token}`, userId: res.body.user.id };
 }

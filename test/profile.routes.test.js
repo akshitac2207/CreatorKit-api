@@ -7,7 +7,7 @@ import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
 
 process.env.JWT_SECRET = 'test-secret';
 
-const creds = { email: 'creator@example.com', password: 'correct-horse' };
+const creds = { email: 'creator@example.com', password: 'correct-horse', consent: true };
 let token;
 let userId;
 

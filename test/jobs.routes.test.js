@@ -16,7 +16,7 @@ const profile = { niche: 'Home fitness', goal: 'Grow to 10k followers', platform
 async function registerUser(email, withProfile = true) {
   const res = await request(app)
     .post('/auth/register')
-    .send({ email, password: 'correct-horse' })
+    .send({ email, password: 'correct-horse', consent: true })
     .expect(201);
   const auth = `Bearer ${res.body.token}`;
   if (withProfile) {

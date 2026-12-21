@@ -9,7 +9,7 @@ import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
 process.env.JWT_SECRET = 'test-secret';
 
 async function registerUser(email) {
-  const res = await request(app).post('/auth/register').send({ email, password: 'correct-horse' }).expect(201);
+  const res = await request(app).post('/auth/register').send({ email, password: 'correct-horse', consent: true }).expect(201);
   return { auth: `Bearer ${res.body.token}`, userId: res.body.user.id };
 }
 

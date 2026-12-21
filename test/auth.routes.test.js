@@ -8,7 +8,7 @@ import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
 
 process.env.JWT_SECRET = 'test-secret';
 
-const creds = { email: 'creator@example.com', password: 'correct-horse' };
+const creds = { email: 'creator@example.com', password: 'correct-horse', consent: true };
 
 before(startTestDB);
 after(stopTestDB);
@@ -33,7 +33,7 @@ describe('POST /auth/register', () => {
     await request(app).post('/auth/register').send(creds).expect(201);
     const res = await request(app)
       .post('/auth/register')
-      .send({ email: '  CREATOR@Example.com ', password: 'another-pass' });
+      .send({ email: '  CREATOR@Example.com ', password: 'another-pass', consent: true });
 
     assert.equal(res.status, 409);
   });
@@ -46,6 +46,34 @@ describe('POST /auth/register', () => {
   test('rejects a short password', async () => {
     const res = await request(app).post('/auth/register').send({ email: creds.email, password: 'short' });
     assert.equal(res.status, 400);
+  });
+
+  test('requires consent=true', async () => {
+    const base = { email: creds.email, password: creds.password };
+    for (const body of [base, { ...base, consent: false }, { ...base, consent: 'true' }, { ...base, consent: 1 }]) {
+      const res = await request(app).post('/auth/register').send(body);
+      assert.equal(res.status, 400);
+      assert.match(res.body.error, /accept the terms/);
+    }
+    assert.equal(await User.countDocuments(), 0);
+  });
+
+  test('stores consentAt and the default consentVersion "1"', async () => {
+    const before = Date.now();
+    const res = await request(app).post('/auth/register').send({ ...creds, consent: true }).expect(201);
+    const stored = await User.findById(res.body.user.id).lean();
+    assert.equal(stored.consentVersion, '1');
+    assert.ok(stored.consentAt.getTime() >= before - 1000 && stored.consentAt.getTime() <= Date.now());
+  });
+
+  test('stores CONSENT_VERSION from the environment', async () => {
+    process.env.CONSENT_VERSION = '2026-12';
+    try {
+      const res = await request(app).post('/auth/register').send({ ...creds, consent: true }).expect(201);
+      assert.equal((await User.findById(res.body.user.id).lean()).consentVersion, '2026-12');
+    } finally {
+      delete process.env.CONSENT_VERSION;
+    }
   });
 
   test('rejects a missing body', async () => {
