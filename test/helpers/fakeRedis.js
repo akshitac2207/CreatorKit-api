@@ -42,6 +42,24 @@ export class FakeRedis {
     return list.length;
   }
 
+  async del(...keys) {
+    this.#check();
+    let removed = 0;
+    for (const key of keys) {
+      removed += Number(this.counters.delete(key));
+      this.ttls.delete(key);
+    }
+    return removed;
+  }
+
+  async lrem(key, count, value) {
+    this.#check();
+    const list = this.lists.get(key) ?? [];
+    const kept = list.filter((item) => item !== value);
+    this.lists.set(key, kept);
+    return list.length - kept.length;
+  }
+
   multi() {
     const steps = [];
     const chain = {

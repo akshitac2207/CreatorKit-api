@@ -1,4 +1,7 @@
+import bcrypt from 'bcryptjs';
 import { isValidObjectId } from 'mongoose';
+import { withRedis } from '../config/redis.js';
+import { jobLimitKeys } from '../middleware/rateLimit.js';
 import { AnalyticsLog, BrandVoice, CalendarEntry, Job, Post, User } from '../models/index.js';
 import { getStorage } from '../storage/index.js';
 
@@ -44,4 +47,40 @@ export async function exportMe(req, res) {
     analyticsLogs,
     uploads,
   });
+}
+
+// DELETE /me: removes the account and everything stored for it. The password is only
+// compared, never logged or echoed. The user record goes last, so a failure part-way leaves
+// the account in place and the request can simply be repeated.
+export async function deleteMe(req, res) {
+  const password = req.body?.password;
+  if (typeof password !== 'string' || !password) {
+    return res.status(400).json({ error: 'Send your password in the request body to delete your account' });
+  }
+
+  const user = isValidObjectId(req.userId) ? await User.findById(req.userId).select('+passwordHash') : null;
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  if (!(await bcrypt.compare(password, user.passwordHash))) {
+    return res.status(403).json({ error: 'Incorrect password' });
+  }
+
+  const where = { userId: user._id };
+  const jobs = await Job.find(where).select('type').lean();
+
+  await getStorage().deletePrefix(uploadPrefix(req.userId));
+  await withRedis(async (redis) => {
+    await redis.del(...jobLimitKeys(req.userId));
+    for (const job of jobs) await redis.lrem(`jobs:${job.type}`, 0, String(job._id));
+  });
+
+  await Promise.all([
+    AnalyticsLog.deleteMany(where),
+    CalendarEntry.deleteMany(where),
+    Post.deleteMany(where),
+    Job.deleteMany(where),
+    BrandVoice.deleteMany(where),
+  ]);
+  await User.deleteOne({ _id: user._id });
+
+  res.status(204).end();
 }

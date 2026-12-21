@@ -1,6 +1,10 @@
 import { env } from '../config/env.js';
 import { withRedis } from '../config/redis.js';
 
+/** The Redis keys that count one user's POST /jobs calls (minute and day windows). */
+const jobLimitKey = (name, userId) => `ratelimit:jobs:${name}:${userId}`;
+export const jobLimitKeys = (userId) => ['minute', 'day'].map((name) => jobLimitKey(name, userId));
+
 // Fixed-window counters per user: INCR the key, and start the window's expiry on the first hit.
 async function hit(redis, key, windowSeconds) {
   const [[, count], [, ttl]] = await redis.multi().incr(key).ttl(key).exec();
@@ -21,7 +25,7 @@ export async function limitJobCreation(req, res, next) {
 
   const blocked = await withRedis(async (redis) => {
     for (const limit of limits) {
-      const { count, secondsLeft } = await hit(redis, `ratelimit:jobs:${limit.name}:${req.userId}`, limit.windowSeconds);
+      const { count, secondsLeft } = await hit(redis, jobLimitKey(limit.name, req.userId), limit.windowSeconds);
       if (count > limit.max) return { ...limit, secondsLeft };
     }
     return null;

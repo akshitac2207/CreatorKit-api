@@ -1,4 +1,4 @@
-import { describe, test, before, after, beforeEach } from 'node:test';
+import { describe, test, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,7 +9,8 @@ import { setStorageForTests } from '../src/storage/index.js';
 import { setRedisForTests } from '../src/config/redis.js';
 import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
 import { User } from '../src/models/index.js';
-import { registerUser, seedUserData } from './helpers/seed.js';
+import { FakeRedis } from './helpers/fakeRedis.js';
+import { countUserRecords, registerUser, seedUserData } from './helpers/seed.js';
 
 process.env.JWT_SECRET = 'test-secret';
 setRedisForTests(null);
@@ -35,6 +36,7 @@ after(async () => {
 beforeEach(async () => {
   await clearTestDB();
   await rm(dir, { recursive: true, force: true });
+  setRedisForTests(null);
   alice = await registerUser('alice@example.com');
   bob = await registerUser('bob@example.com');
 });
@@ -102,6 +104,112 @@ describe('a token for a deleted account', () => {
     ]) {
       const res = await request(app)[method](url).set('Authorization', alice.auth).send({});
       assert.equal(res.status, 401, `${method} ${url}`);
+    }
+  });
+});
+
+const del = (user, body) => request(app).delete('/me').set('Authorization', user.auth).send(body);
+const uploadKey = (user, n) => `uploads/${user.userId}/${String(n).repeat(8)}-1111-1111-1111-111111111111.txt`;
+
+describe('DELETE /me', () => {
+  test('requires a token', async () => {
+    await request(app).delete('/me').send({ password: alice.password }).expect(401);
+    assert.ok(await User.exists({ _id: alice.userId }));
+  });
+
+  test('needs the password in the body', async () => {
+    for (const body of [undefined, {}, { password: '' }, { password: 123 }]) {
+      assert.equal((await del(alice, body)).status, 400);
+    }
+    assert.ok(await User.exists({ _id: alice.userId }));
+  });
+
+  test('a wrong password deletes nothing', async () => {
+    await seedUserData(alice.userId, 'alice');
+    await storage.write(uploadKey(alice, 1), 'x');
+
+    const res = await del(alice, { password: 'wrong-password' });
+    assert.equal(res.status, 403);
+    assert.match(res.body.error, /Incorrect password/);
+    assert.ok(await User.exists({ _id: alice.userId }));
+    assert.equal((await countUserRecords(alice.userId)).jobs, 1);
+    assert.equal((await storage.list(`uploads/${alice.userId}/`)).length, 1);
+  });
+
+  test('deletes the user and every record, and returns 204 with no body', async () => {
+    await seedUserData(alice.userId, 'alice');
+    const res = await del(alice, { password: alice.password });
+
+    assert.equal(res.status, 204);
+    assert.equal(res.text, '');
+    assert.equal(await User.exists({ _id: alice.userId }), null);
+    assert.deepEqual(await countUserRecords(alice.userId), { voice: 0, jobs: 0, posts: 0, entries: 0, logs: 0 });
+  });
+
+  test('deletes their uploaded files', async () => {
+    await storage.write(uploadKey(alice, 1), 'a');
+    await storage.write(uploadKey(alice, 2), 'b');
+    await storage.write(uploadKey(bob, 3), 'bob');
+
+    await del(alice, { password: alice.password }).expect(204);
+
+    assert.deepEqual(await storage.list(`uploads/${alice.userId}/`), []);
+    assert.deepEqual(await storage.list(`uploads/${bob.userId}/`), [uploadKey(bob, 3)]);
+  });
+
+  test("deletes their Redis counters and queued job ids, not other users'", async () => {
+    const redis = new FakeRedis();
+    setRedisForTests(redis);
+    const a = await seedUserData(alice.userId, 'alice');
+    const b = await seedUserData(bob.userId, 'bob');
+    await redis.lpush('jobs:plan', String(a.job._id));
+    await redis.lpush('jobs:plan', String(b.job._id));
+    for (const user of [alice, bob]) {
+      await redis.incr(`ratelimit:jobs:minute:${user.userId}`);
+      await redis.incr(`ratelimit:jobs:day:${user.userId}`);
+    }
+
+    await del(alice, { password: alice.password }).expect(204);
+
+    assert.equal(redis.counters.has(`ratelimit:jobs:minute:${alice.userId}`), false);
+    assert.equal(redis.counters.has(`ratelimit:jobs:day:${alice.userId}`), false);
+    assert.equal(redis.counters.has(`ratelimit:jobs:minute:${bob.userId}`), true);
+    assert.deepEqual(redis.lists.get('jobs:plan'), [String(b.job._id)]);
+  });
+
+  test("leaves other users' data alone", async () => {
+    await seedUserData(alice.userId, 'alice');
+    await seedUserData(bob.userId, 'bob');
+    await del(alice, { password: alice.password }).expect(204);
+    assert.ok(await User.exists({ _id: bob.userId }));
+    assert.deepEqual(await countUserRecords(bob.userId), { voice: 1, jobs: 1, posts: 1, entries: 1, logs: 1 });
+  });
+
+  test('still deletes everything when Redis is down', async () => {
+    setRedisForTests(new FakeRedis({ down: true }));
+    await seedUserData(alice.userId, 'alice');
+    await del(alice, { password: alice.password }).expect(204);
+    assert.equal(await User.exists({ _id: alice.userId }), null);
+  });
+
+  test('the old token and the old login stop working', async () => {
+    await del(alice, { password: alice.password }).expect(204);
+    await request(app).get('/me/export').set('Authorization', alice.auth).expect(401);
+    await request(app).post('/auth/login').send({ email: alice.email, password: alice.password }).expect(401);
+  });
+
+  test('never logs the password, on success or failure', async () => {
+    const secret = 'correct-horse';
+    const spies = ['log', 'info', 'warn', 'error', 'debug'].map((name) => mock.method(console, name, () => {}));
+    try {
+      await del(alice, { password: 'wrong-but-memorable' });
+      await del(alice, { password: secret });
+      await del(alice, { password: secret }); // token no longer valid
+      const logged = JSON.stringify(spies.flatMap((s) => s.mock.calls.map((c) => c.arguments)));
+      assert.equal(logged.includes(secret), false);
+      assert.equal(logged.includes('wrong-but-memorable'), false);
+    } finally {
+      mock.restoreAll();
     }
   });
 });
