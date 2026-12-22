@@ -61,6 +61,19 @@ export const env = {
   get consentVersion() {
     return process.env.CONSENT_VERSION || '1';
   },
+  // Video uploads (POST /videos/upload-url).
+  get maxVideoBytes() {
+    return positiveInt(process.env.MAX_VIDEO_MB, 100) * 1024 * 1024;
+  },
+  get maxVideoSeconds() {
+    return positiveInt(process.env.MAX_VIDEO_SECONDS, 90);
+  },
+  get videoTtlDays() {
+    return positiveInt(process.env.VIDEO_TTL_DAYS, 7);
+  },
+  get maxVideosPerUser() {
+    return positiveInt(process.env.MAX_VIDEOS_PER_USER, 5);
+  },
   get uploadDir() {
     return process.env.LOCAL_UPLOAD_DIR || DEFAULT_UPLOAD_DIR;
   },
