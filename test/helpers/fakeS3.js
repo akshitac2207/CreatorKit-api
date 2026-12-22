@@ -19,6 +19,12 @@ export class FakeS3Client extends S3Client {
       }
       return { ContentLength: this.objects.get(input.Key) };
     }
+    if (name === 'PutObjectCommand') {
+      this.objects.set(input.Key, Buffer.byteLength(input.Body));
+      this.contentTypes ??= new Map();
+      this.contentTypes.set(input.Key, input.ContentType);
+      return {};
+    }
     if (name === 'DeleteObjectCommand') {
       this.objects.delete(input.Key);
       return {};
