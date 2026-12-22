@@ -2,6 +2,7 @@ import { env, assertEnv } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { closeRedis } from './config/redis.js';
 import { startVideoCleanup } from './jobs/videoCleanup.js';
+import { startVoiceCleanup } from './jobs/voiceCleanup.js';
 import './models/index.js';
 import app from './app.js';
 
@@ -20,10 +21,13 @@ const server = app.listen(env.port, () => {
 
 // Expired videos: deleted now, then every 6 hours.
 const stopVideoCleanup = startVideoCleanup();
+// Voice clips for transcribe jobs: deleted when the job ends, or after an hour; checked every 5 minutes.
+const stopVoiceCleanup = startVoiceCleanup();
 
 async function shutdown(signal) {
   console.log(`${signal} received, shutting down`);
   stopVideoCleanup();
+  stopVoiceCleanup();
   server.close();
   await disconnectDB();
   await closeRedis();
