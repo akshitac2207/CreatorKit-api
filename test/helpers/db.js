@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { User, Job, Post, CalendarEntry } from '../../src/models/index.js';
+import { User, Job, Post, CalendarEntry, Video } from '../../src/models/index.js';
 import { setRedisForTests } from '../../src/config/redis.js';
 
 // Keep test DB files next to the project (gitignored) rather than in the OS temp dir,
@@ -26,7 +26,7 @@ export async function startTestDB() {
   server = await MongoMemoryServer.create({ instance: { dbPath } });
   await mongoose.connect(server.getUri());
   // Build indexes (e.g. unique email) before tests run.
-  await Promise.all([User.init(), Job.init(), Post.init(), CalendarEntry.init()]);
+  await Promise.all([User.init(), Job.init(), Post.init(), CalendarEntry.init(), Video.init()]);
 }
 
 export async function clearTestDB() {
