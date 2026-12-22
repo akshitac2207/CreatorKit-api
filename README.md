@@ -66,13 +66,36 @@ To switch a code off, set `active` to `false` on its document.
 
 Account data, for the signed-in user:
 
-- `GET /me/export` returns their data as JSON (profile, brand voice, jobs, posts, calendar
-  entries, analytics logs). It reads only MongoDB, not the uploaded files, and never includes the
+- `GET /me/export` returns their data as JSON (profile, brand voice with its `contentStyle`, jobs,
+  posts, calendar entries, analytics logs, videos, and `voiceClips`: the metadata of the voice
+  recordings sent for transcription, without the audio). It reads only MongoDB, not the uploaded files, and never includes the
   password hash.
 - `DELETE /me` with `{ "password": "..." }` deletes the account, all of those records, the uploaded
   files (S3 or local) and the Redis counters, and returns 204. A wrong password is a 403 and
   deletes nothing. The password is never logged. Tokens issued before the deletion stop working
   (401).
+
+## Brand voice and voice transcription
+
+`PUT /profile/voice` takes `tone`, `samplePhrases`, `wordsToAvoid` and `contentStyle`, one of
+`english` (default), `hinglish`, `tenglish`, `hindi_script` or `telugu_script`; anything else is a
+400. Like the other fields, an omitted `contentStyle` goes back to `english`. The voice, with
+`contentStyle`, is copied into the `input.voice` of every plan, repurpose and review job. It is
+left out only when nothing is set and the style is `english`.
+
+`POST /voice/transcribe` (token required) takes `multipart/form-data` with an `audio` file of at
+most 5 MB and a `style` field: `roman`, `native` or `english`. Allowed types: `audio/webm`,
+`audio/mp4`, `audio/ogg`, `audio/wav` (the first bytes must match the type; a larger file is a 413).
+The clip is stored at `uploads/<userId>/voice/<id>.<ext>` (S3 or the local folder, like other
+uploads), and the API creates a job of type `transcribe` with input `{ audioKey, style }`, pushes its
+id to the Redis list `jobs:transcribe`, and returns it with 201. Read it with `GET /jobs/:id`. With
+Redis, 20 requests an hour per user, then 429.
+
+The audio is temporary. The agents service sets the job's status, so the API sweeps every
+5 minutes: it deletes the clip of a transcribe job that is `done` or `failed`, or older than 1 hour
+(the job and its result stay). With the local folder it also removes voice files older than 1 hour
+that no job uses; on S3 it does not list the bucket for those. `DELETE /me` removes a user's voice
+files with their other uploads.
 
 ## Video upload
 
@@ -110,8 +133,8 @@ record. A Mongo TTL index on `expiresAt` removes any record left a day after it 
 ## Redis (optional)
 
 Redis adds two things: after `POST /jobs` saves a job in MongoDB, its id is pushed to the list
-`jobs:<type>` (`plan`, `repurpose`, `review`), and each user is limited to 5 jobs a minute and
-30 a day, and `POST /videos/upload-url` to 10 an hour. `POST /auth/register` and `POST /auth/login` are each limited to 10 requests per
+`jobs:<type>` (`plan`, `repurpose`, `review`, `transcribe`), and each user is limited to 5 jobs a minute and
+30 a day, `POST /videos/upload-url` to 10 an hour, and `POST /voice/transcribe` to 20 an hour. `POST /auth/register` and `POST /auth/login` are each limited to 10 requests per
 15 minutes per IP address (behind a proxy, set Express "trust proxy" so the client IP is used). MongoDB
 stays the source of truth. Without Redis there is no limiting and no lists.
 
