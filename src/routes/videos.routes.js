@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requireUser } from '../middleware/auth.js';
 import { limitVideoUploadUrls } from '../middleware/rateLimit.js';
-import { completeUpload, createUploadUrl, receiveThumbnail, receiveVideoFile, serveLocalMedia } from '../controllers/videos.controller.js';
+import { completeUpload, createUploadUrl, deleteVideo, listVideos, receiveThumbnail, receiveVideoFile, serveLocalMedia } from '../controllers/videos.controller.js';
 
 const router = Router();
 
@@ -9,9 +9,11 @@ const router = Router();
 router.get('/media', serveLocalMedia);
 
 router.use(requireUser);
+router.get('/', listVideos);
 router.post('/upload-url', limitVideoUploadUrls, createUploadUrl);
 router.put('/:id/file', receiveVideoFile);
 router.put('/:id/thumbnail', receiveThumbnail);
 router.post('/:id/complete', completeUpload);
+router.delete('/:id', deleteVideo);
 
 export default router;

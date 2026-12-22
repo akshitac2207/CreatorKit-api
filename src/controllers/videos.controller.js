@@ -227,3 +227,38 @@ export async function completeUpload(req, res) {
   await video.save();
   res.json({ video: publicVideo(video) });
 }
+
+// GET /videos: the caller's own videos, newest first. Ready videos carry short-lived GET URLs.
+export async function listVideos(req, res) {
+  const videos = await Video.find({ userId: req.userId, expiresAt: { $gt: new Date() } }).sort({ createdAt: -1 });
+  const storage = getStorage();
+
+  const items = await Promise.all(
+    videos.map(async (video) => {
+      if (video.status !== 'ready') return publicVideo(video);
+      const [playbackUrl, thumbnailUrl] = await Promise.all([
+        storage.createDownloadUrl(video.key, { seconds: DOWNLOAD_SECONDS }),
+        video.thumbKey ? storage.createDownloadUrl(video.thumbKey, { seconds: DOWNLOAD_SECONDS }) : null,
+      ]);
+      return publicVideo(video, { playbackUrl, thumbnailUrl });
+    }),
+  );
+
+  res.json({ videos: items, urlsExpireInSeconds: DOWNLOAD_SECONDS });
+}
+
+/** Deletes a video's stored files (video and thumbnail) and its document. */
+export async function removeVideo(video) {
+  const storage = getStorage();
+  await storage.delete(video.key);
+  if (video.thumbKey) await storage.delete(video.thumbKey);
+  await Video.deleteOne({ _id: video._id });
+}
+
+// DELETE /videos/:id: removes the stored files, then the document, so a failed delete can be retried.
+export async function deleteVideo(req, res) {
+  const video = await findOwnVideo(req);
+  if (!video) return res.status(404).json({ error: 'Video not found' });
+  await removeVideo(video);
+  res.status(204).end();
+}

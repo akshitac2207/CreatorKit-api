@@ -504,3 +504,153 @@ describe('POST /videos/:id/complete', () => {
     });
   });
 });
+
+const list = (user = alice) => request(app).get('/videos').set('Authorization', user.auth);
+const remove = (id, user = alice) => request(app).delete(`/videos/${id}`).set('Authorization', user.auth);
+
+async function uploadReady(user = alice, storage = local, withThumb = true) {
+  const res = await uploadUrl(valid, user).expect(201);
+  const id = res.body.video.id;
+  const video = await Video.findById(id);
+  if (storage === local) {
+    await local.write(video.key, 'video-bytes');
+    if (withThumb) await local.write(video.thumbKey, 'thumb-bytes');
+  }
+  await Video.updateOne({ _id: id }, { status: 'ready', thumbKey: withThumb ? video.thumbKey : null });
+  return Video.findById(id);
+}
+
+describe('GET /videos', () => {
+  test('requires a token', async () => {
+    await request(app).get('/videos').expect(401);
+  });
+
+  test('is empty for a user with no videos', async () => {
+    const res = await list().expect(200);
+    assert.deepEqual(res.body.videos, []);
+  });
+
+  test('returns only the caller\'s own videos, newest first', async () => {
+    const first = await uploadReady(alice);
+    const second = await uploadReady(alice);
+    await uploadReady(bob);
+
+    const res = await list().expect(200);
+    assert.deepEqual(res.body.videos.map((v) => v.id), [String(second._id), String(first._id)]);
+    assert.equal(JSON.stringify(res.body).includes(bob.userId), false);
+    assert.deepEqual((await list(bob).expect(200)).body.videos.length, 1);
+  });
+
+  test('local: ready videos have signed GET URLs for playback and thumbnail that work', async () => {
+    const video = await uploadReady(alice);
+    const [item] = (await list().expect(200)).body.videos;
+
+    assert.match(item.playbackUrl, /^\/videos\/media\?key=/);
+    assert.match(item.thumbnailUrl, /^\/videos\/media\?key=/);
+    assert.equal((await request(app).get(item.playbackUrl).expect(200)).body.toString(), 'video-bytes');
+    assert.equal((await request(app).get(item.thumbnailUrl).expect(200)).body.toString(), 'thumb-bytes');
+    assert.equal(item.status, 'ready');
+    assert.equal(item.id, String(video._id));
+    assert.equal(item.key, undefined);
+    assert.equal(item.userId, undefined);
+  });
+
+  test('S3: ready videos have presigned GET URLs that expire', async () => {
+    setStorageForTests(new S3Storage({ bucket: 'my-bucket', client: new FakeS3Client() }));
+    const video = await uploadReady(alice, 'S3');
+    const res = await list().expect(200);
+    const url = new URL(res.body.videos[0].playbackUrl);
+
+    assert.ok(url.pathname.endsWith(video.key));
+    assert.ok(url.searchParams.get('X-Amz-Signature'));
+    assert.equal(url.searchParams.get('X-Amz-Expires'), String(res.body.urlsExpireInSeconds));
+    assert.ok(new URL(res.body.videos[0].thumbnailUrl).pathname.endsWith(video.thumbKey));
+  });
+
+  test('a ready video without a thumbnail has no thumbnailUrl', async () => {
+    await uploadReady(alice, local, false);
+    const [item] = (await list().expect(200)).body.videos;
+    assert.equal(item.thumbnailUrl, null);
+    assert.ok(item.playbackUrl);
+  });
+
+  test('pending videos are listed without URLs', async () => {
+    await uploadUrl().expect(201);
+    const [item] = (await list().expect(200)).body.videos;
+    assert.equal(item.status, 'pending');
+    assert.equal(item.playbackUrl, null);
+    assert.equal(item.thumbnailUrl, null);
+  });
+
+  test('expired videos are not listed', async () => {
+    const video = await uploadReady(alice);
+    await Video.updateOne({ _id: video._id }, { expiresAt: new Date(Date.now() - 1000) });
+    assert.deepEqual((await list().expect(200)).body.videos, []);
+  });
+});
+
+describe('DELETE /videos/:id', () => {
+  test('requires a token', async () => {
+    const video = await uploadReady(alice);
+    await request(app).delete(`/videos/${video._id}`).expect(401);
+  });
+
+  test('local: removes both files and the document', async () => {
+    const video = await uploadReady(alice);
+    await remove(video._id).expect(204);
+
+    assert.equal(await Video.findById(video._id), null);
+    assert.equal(await local.stat(video.key), null);
+    assert.equal(await local.stat(video.thumbKey), null);
+  });
+
+  test('S3: removes the video and the thumbnail objects', async () => {
+    const client = new FakeS3Client();
+    setStorageForTests(new S3Storage({ bucket: 'b', client }));
+    const video = await uploadReady(alice, 'S3');
+    client.objects.set(video.key, 10);
+    client.objects.set(video.thumbKey, 10);
+
+    await remove(video._id).expect(204);
+    assert.equal(client.objects.size, 0);
+    assert.equal(await Video.findById(video._id), null);
+  });
+
+  test("another user cannot delete someone else's video or see that it exists", async () => {
+    const video = await uploadReady(alice);
+    await remove(video._id, bob).expect(404);
+    assert.ok(await Video.findById(video._id));
+    assert.deepEqual(await local.stat(video.key), { size: 11 });
+  });
+
+  test('unknown and malformed ids are 404', async () => {
+    await remove('not-an-id').expect(404);
+    await remove('aaaaaaaaaaaaaaaaaaaaaaaa').expect(404);
+  });
+
+  test('deleting frees a slot under the cap', async () => {
+    process.env.MAX_VIDEOS_PER_USER = '1';
+    const video = await uploadReady(alice);
+    await uploadUrl().expect(409);
+    await remove(video._id).expect(204);
+    await uploadUrl().expect(201);
+  });
+
+  test('deleting an unfinished upload works too', async () => {
+    const res = await uploadUrl().expect(201);
+    await remove(res.body.video.id).expect(204);
+    assert.equal(await Video.countDocuments(), 0);
+  });
+});
+
+describe('every /videos route checks ownership', () => {
+  test("bob gets 404 on alice's video for file, thumbnail, complete and delete", async () => {
+    const res = await uploadUrl().expect(201);
+    const id = res.body.video.id;
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(5), bob).expect(404);
+    await put(`/videos/${id}/thumbnail`, 'image/jpeg', Buffer.alloc(5), bob).expect(404);
+    await complete(id, bob).expect(404);
+    await remove(id, bob).expect(404);
+    assert.ok(await Video.findById(id));
+  });
+});
