@@ -1,10 +1,13 @@
 import {
+  DeleteObjectCommand,
   DeleteObjectsCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 export const PRESIGN_SECONDS = 5 * 60;
@@ -58,5 +61,28 @@ export class S3Storage {
       );
       if (res?.Errors?.length) throw new Error(`Could not delete ${res.Errors.length} uploaded files`);
     }
+  }
+
+  async delete(key) {
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+  }
+
+  /**
+   * A presigned POST the browser sends as multipart/form-data (the fields first, the file last).
+   * S3 itself enforces the key, the exact Content-Type and the size range, for 5 minutes.
+   */
+  async createLimitedUpload({ key, contentType, maxBytes }) {
+    const { url, fields } = await createPresignedPost(this.client, {
+      Bucket: this.bucket,
+      Key: key,
+      Fields: { 'Content-Type': contentType },
+      Conditions: [['content-length-range', 1, maxBytes], ['eq', '$Content-Type', contentType]],
+      Expires: PRESIGN_SECONDS,
+    });
+    return { target: 'direct', method: 'POST', url, fields, headers: {}, maxBytes };
+  }
+
+  async createDownloadUrl(key, { seconds }) {
+    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key }), { expiresIn: seconds });
   }
 }
