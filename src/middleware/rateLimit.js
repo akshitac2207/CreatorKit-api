@@ -3,6 +3,7 @@ import { withRedis } from '../config/redis.js';
 
 /** The Redis keys that count one user's POST /jobs calls (minute and day windows). */
 const jobLimitKey = (name, userId) => `ratelimit:jobs:${name}:${userId}`;
+export const videoLimitKey = (userId) => `ratelimit:videos:hour:${userId}`;
 export const jobLimitKeys = (userId) => ['minute', 'day'].map((name) => jobLimitKey(name, userId));
 
 // Fixed-window counters per user: INCR the key, and start the window's expiry on the first hit.
@@ -35,6 +36,22 @@ export async function limitJobCreation(req, res, next) {
   res.set('Retry-After', String(blocked.secondsLeft));
   res.status(429).json({
     error: `Too many jobs: you can start at most ${blocked.max} per ${blocked.label}. Try again in ${blocked.secondsLeft} seconds.`,
+  });
+}
+
+export const VIDEO_URL_LIMIT = { max: 10, windowSeconds: 60 * 60 };
+
+/** Limits POST /videos/upload-url to 10 an hour per user. Does nothing without Redis. */
+export async function limitVideoUploadUrls(req, res, next) {
+  const blocked = await withRedis(async (redis) => {
+    const { count, secondsLeft } = await hit(redis, videoLimitKey(req.userId), VIDEO_URL_LIMIT.windowSeconds);
+    return count > VIDEO_URL_LIMIT.max ? secondsLeft : null;
+  });
+
+  if (!blocked) return next();
+  res.set('Retry-After', String(blocked));
+  res.status(429).json({
+    error: `Too many video uploads: you can start at most ${VIDEO_URL_LIMIT.max} an hour. Try again in ${Math.ceil(blocked / 60)} minutes.`,
   });
 }
 

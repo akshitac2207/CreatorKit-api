@@ -1,0 +1,264 @@
+import { describe, test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import path from 'node:path';
+import request from 'supertest';
+import app from '../src/app.js';
+import { Video } from '../src/models/index.js';
+import { LocalStorage } from '../src/storage/local.js';
+import { S3Storage } from '../src/storage/s3.js';
+import { setStorageForTests } from '../src/storage/index.js';
+import { setRedisForTests } from '../src/config/redis.js';
+import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
+import { FakeRedis } from './helpers/fakeRedis.js';
+import { FakeS3Client } from './helpers/fakeS3.js';
+import { registerUser } from './helpers/seed.js';
+
+process.env.JWT_SECRET = 'test-secret';
+
+const TMP_ROOT = path.resolve('node_modules/.cache');
+const MB = 1024 * 1024;
+const valid = { contentType: 'video/mp4', sizeBytes: 5 * MB, durationSeconds: 42.5, thumbnailType: 'image/jpeg' };
+
+let dir;
+let local;
+let alice;
+let bob;
+
+const uploadUrl = (body = valid, user = alice) =>
+  request(app).post('/videos/upload-url').set('Authorization', user.auth).send(body);
+
+before(async () => {
+  await startTestDB();
+  await mkdir(TMP_ROOT, { recursive: true });
+  dir = await mkdtemp(path.join(TMP_ROOT, 'videos-test-'));
+  local = new LocalStorage({ dir });
+});
+after(async () => {
+  setStorageForTests(null);
+  await rm(dir, { recursive: true, force: true });
+  await stopTestDB();
+});
+beforeEach(async () => {
+  await clearTestDB();
+  setStorageForTests(local);
+  setRedisForTests(null);
+  for (const key of ['MAX_VIDEO_MB', 'MAX_VIDEO_SECONDS', 'VIDEO_TTL_DAYS', 'MAX_VIDEOS_PER_USER']) delete process.env[key];
+  alice = await registerUser('alice@example.com');
+  bob = await registerUser('bob@example.com');
+});
+
+describe('POST /videos/upload-url: validation', () => {
+  test('requires a token', async () => {
+    await request(app).post('/videos/upload-url').send(valid).expect(401);
+  });
+
+  test('accepts video/mp4 and video/quicktime', async () => {
+    const mp4 = await uploadUrl(valid).expect(201);
+    const mov = await uploadUrl({ ...valid, contentType: 'video/quicktime' }).expect(201);
+    assert.match((await Video.findById(mp4.body.video.id)).key, /\.mp4$/);
+    assert.match((await Video.findById(mov.body.video.id)).key, /\.mov$/);
+  });
+
+  test('rejects any other content type with a clear message', async () => {
+    for (const contentType of ['video/webm', 'image/jpeg', 'video/MP4', '', undefined, 5]) {
+      const res = await uploadUrl({ ...valid, contentType });
+      assert.equal(res.status, 400, String(contentType));
+      assert.match(res.body.error, /contentType must be one of: video\/mp4, video\/quicktime/);
+    }
+  });
+
+  test('rejects a size over MAX_VIDEO_MB (default 100) and accepts exactly the limit', async () => {
+    const over = await uploadUrl({ ...valid, sizeBytes: 100 * MB + 1 });
+    assert.equal(over.status, 400);
+    assert.match(over.body.error, /at most 100 MB/);
+    await uploadUrl({ ...valid, sizeBytes: 100 * MB }).expect(201);
+  });
+
+  test('MAX_VIDEO_MB comes from the environment', async () => {
+    process.env.MAX_VIDEO_MB = '10';
+    const res = await uploadUrl({ ...valid, sizeBytes: 11 * MB });
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /at most 10 MB/);
+  });
+
+  test('rejects a missing, zero, negative or fractional size', async () => {
+    for (const sizeBytes of [undefined, 0, -1, 1.5, '100']) {
+      const res = await uploadUrl({ ...valid, sizeBytes });
+      assert.equal(res.status, 400, String(sizeBytes));
+      assert.match(res.body.error, /sizeBytes must be a positive whole number/);
+    }
+  });
+
+  test('rejects a duration over MAX_VIDEO_SECONDS (default 90) and accepts exactly the limit', async () => {
+    const over = await uploadUrl({ ...valid, durationSeconds: 90.5 });
+    assert.equal(over.status, 400);
+    assert.match(over.body.error, /at most 90 seconds/);
+    await uploadUrl({ ...valid, durationSeconds: 90 }).expect(201);
+  });
+
+  test('MAX_VIDEO_SECONDS comes from the environment', async () => {
+    process.env.MAX_VIDEO_SECONDS = '30';
+    assert.equal((await uploadUrl({ ...valid, durationSeconds: 31 })).status, 400);
+  });
+
+  test('allows a null duration, but not a missing or invalid one', async () => {
+    const res = await uploadUrl({ ...valid, durationSeconds: null }).expect(201);
+    assert.equal(res.body.video.durationSeconds, null);
+    for (const durationSeconds of [undefined, 0, -3, '30']) {
+      const bad = await uploadUrl({ ...valid, durationSeconds });
+      assert.equal(bad.status, 400, String(durationSeconds));
+      assert.match(bad.body.error, /durationSeconds must be a positive number, or null/);
+    }
+  });
+
+  test('thumbnailType must be image/jpeg', async () => {
+    for (const thumbnailType of ['image/png', undefined, 'IMAGE/JPEG']) {
+      const res = await uploadUrl({ ...valid, thumbnailType });
+      assert.equal(res.status, 400);
+      assert.match(res.body.error, /thumbnailType must be image\/jpeg/);
+    }
+  });
+
+  test('a rejected request creates no video', async () => {
+    await uploadUrl({ ...valid, contentType: 'video/webm' }).expect(400);
+    assert.equal(await Video.countDocuments(), 0);
+  });
+});
+
+describe('POST /videos/upload-url: the video record', () => {
+  test('creates a pending video that expires after VIDEO_TTL_DAYS', async () => {
+    const before = Date.now();
+    const res = await uploadUrl().expect(201);
+    const video = await Video.findById(res.body.video.id).lean();
+
+    assert.equal(String(video.userId), alice.userId);
+    assert.equal(video.status, 'pending');
+    assert.equal(video.contentType, 'video/mp4');
+    assert.equal(video.sizeBytes, 5 * MB);
+    assert.equal(video.durationSeconds, 42.5);
+    assert.equal(video.key, `uploads/${alice.userId}/videos/${res.body.video.id}.mp4`);
+    assert.equal(video.thumbKey, `uploads/${alice.userId}/videos/${res.body.video.id}-thumb.jpg`);
+    const days = (video.expiresAt.getTime() - before) / 86_400_000;
+    assert.ok(days > 6.99 && days < 7.01, `expires in ${days} days`);
+    assert.equal(res.headers.location, `/videos/${res.body.video.id}`);
+    assert.equal(res.body.video.status, 'pending');
+  });
+
+  test('VIDEO_TTL_DAYS comes from the environment', async () => {
+    process.env.VIDEO_TTL_DAYS = '2';
+    const res = await uploadUrl().expect(201);
+    const days = ((await Video.findById(res.body.video.id)).expiresAt.getTime() - Date.now()) / 86_400_000;
+    assert.ok(days > 1.99 && days < 2.01);
+  });
+});
+
+describe('POST /videos/upload-url: the cap', () => {
+  test('answers 409 once the user holds MAX_VIDEOS_PER_USER videos (default 5)', async () => {
+    for (let i = 0; i < 5; i++) await uploadUrl().expect(201);
+    const res = await uploadUrl();
+    assert.equal(res.status, 409);
+    assert.match(res.body.error, /already have 5 videos/);
+    assert.equal(await Video.countDocuments({ userId: alice.userId }), 5);
+  });
+
+  test('MAX_VIDEOS_PER_USER comes from the environment', async () => {
+    process.env.MAX_VIDEOS_PER_USER = '1';
+    await uploadUrl().expect(201);
+    await uploadUrl().expect(409);
+  });
+
+  test('the cap is per user', async () => {
+    process.env.MAX_VIDEOS_PER_USER = '1';
+    await uploadUrl(valid, alice).expect(201);
+    await uploadUrl(valid, bob).expect(201);
+  });
+
+  test('expired videos do not count', async () => {
+    process.env.MAX_VIDEOS_PER_USER = '1';
+    const res = await uploadUrl().expect(201);
+    await Video.updateOne({ _id: res.body.video.id }, { expiresAt: new Date(Date.now() - 1000) });
+    await uploadUrl().expect(201);
+  });
+
+  test('parallel requests never leave a user over the cap', async () => {
+    process.env.MAX_VIDEOS_PER_USER = '2';
+    const results = await Promise.all(Array.from({ length: 8 }, () => uploadUrl()));
+    assert.ok(results.every((r) => [201, 409].includes(r.status)));
+    assert.ok((await Video.countDocuments({ userId: alice.userId })) <= 2);
+  });
+});
+
+describe('POST /videos/upload-url: where to upload', () => {
+  test('local fallback: same shape, pointing at the API with the same limits', async () => {
+    const res = await uploadUrl().expect(201);
+    const id = res.body.video.id;
+
+    assert.deepEqual(res.body.upload, {
+      target: 'api', method: 'PUT', url: `/videos/${id}/file`, fields: {}, headers: { 'Content-Type': 'video/mp4' }, maxBytes: 100 * MB,
+    });
+    assert.deepEqual(res.body.thumbnail, {
+      target: 'api', method: 'PUT', url: `/videos/${id}/thumbnail`, fields: {}, headers: { 'Content-Type': 'image/jpeg' }, maxBytes: 500 * 1024,
+    });
+  });
+
+  test('S3: presigned POST fields for the video key, limit, exact type and 5 minutes', async () => {
+    setStorageForTests(new S3Storage({ bucket: 'my-bucket', client: new FakeS3Client() }));
+    const res = await uploadUrl({ ...valid, contentType: 'video/quicktime' }).expect(201);
+    const id = res.body.video.id;
+    const { upload } = res.body;
+
+    assert.equal(upload.method, 'POST');
+    assert.equal(upload.target, 'direct');
+    assert.equal(upload.fields.key, `uploads/${alice.userId}/videos/${id}.mov`);
+    assert.equal(upload.fields['Content-Type'], 'video/quicktime');
+    const policy = JSON.parse(Buffer.from(upload.fields.Policy, 'base64').toString());
+    const conditions = JSON.stringify(policy.conditions);
+    assert.ok(conditions.includes(`["content-length-range",1,${100 * MB}]`));
+    assert.ok(conditions.includes('["eq","$Content-Type","video/quicktime"]'));
+    const seconds = (Date.parse(policy.expiration) - Date.now()) / 1000;
+    assert.ok(seconds > 280 && seconds <= 301);
+  });
+
+  test('S3: a second presigned POST for the thumbnail, image/jpeg up to 500 KB', async () => {
+    setStorageForTests(new S3Storage({ bucket: 'my-bucket', client: new FakeS3Client() }));
+    const res = await uploadUrl().expect(201);
+    const { thumbnail } = res.body;
+
+    assert.equal(thumbnail.method, 'POST');
+    assert.equal(thumbnail.fields.key, `uploads/${alice.userId}/videos/${res.body.video.id}-thumb.jpg`);
+    assert.equal(thumbnail.fields['Content-Type'], 'image/jpeg');
+    const conditions = JSON.stringify(JSON.parse(Buffer.from(thumbnail.fields.Policy, 'base64').toString()).conditions);
+    assert.ok(conditions.includes(`["content-length-range",1,${500 * 1024}]`));
+    assert.ok(conditions.includes('["eq","$Content-Type","image/jpeg"]'));
+  });
+
+  test('S3: honours MAX_VIDEO_MB in the policy', async () => {
+    process.env.MAX_VIDEO_MB = '20';
+    setStorageForTests(new S3Storage({ bucket: 'b', client: new FakeS3Client() }));
+    const res = await uploadUrl().expect(201);
+    const conditions = JSON.stringify(JSON.parse(Buffer.from(res.body.upload.fields.Policy, 'base64').toString()).conditions);
+    assert.ok(conditions.includes(`["content-length-range",1,${20 * MB}]`));
+  });
+});
+
+describe('POST /videos/upload-url: rate limit', () => {
+  test('allows 10 an hour per user, then 429 with Retry-After', async () => {
+    process.env.MAX_VIDEOS_PER_USER = '100';
+    setRedisForTests(new FakeRedis());
+    for (let i = 0; i < 10; i++) await uploadUrl().expect(201);
+
+    const res = await uploadUrl();
+    assert.equal(res.status, 429);
+    assert.equal(res.headers['retry-after'], '3600');
+    assert.match(res.body.error, /at most 10 an hour/);
+    await uploadUrl(valid, bob).expect(201);
+  });
+
+  test('is skipped without Redis, and when Redis fails', async () => {
+    process.env.MAX_VIDEOS_PER_USER = '100';
+    for (let i = 0; i < 12; i++) await uploadUrl().expect(201);
+    setRedisForTests(new FakeRedis({ down: true }));
+    await uploadUrl().expect(201);
+  });
+});
