@@ -1,6 +1,7 @@
 import { env, assertEnv } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { closeRedis } from './config/redis.js';
+import { startVideoCleanup } from './jobs/videoCleanup.js';
 import './models/index.js';
 import app from './app.js';
 
@@ -17,8 +18,12 @@ const server = app.listen(env.port, () => {
   console.log(`API listening on http://localhost:${env.port} (${env.nodeEnv})`);
 });
 
+// Expired videos: deleted now, then every 6 hours.
+const stopVideoCleanup = startVideoCleanup();
+
 async function shutdown(signal) {
   console.log(`${signal} received, shutting down`);
+  stopVideoCleanup();
   server.close();
   await disconnectDB();
   await closeRedis();
