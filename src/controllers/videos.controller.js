@@ -1,7 +1,9 @@
-import { Types } from 'mongoose';
+import { once } from 'node:events';
+import { Types, isValidObjectId } from 'mongoose';
 import { env } from '../config/env.js';
 import { Video } from '../models/index.js';
 import { getStorage } from '../storage/index.js';
+import { UploadTooLargeError, verifyLocalDownload } from '../storage/local.js';
 
 export const VIDEO_TYPES = { 'video/mp4': '.mp4', 'video/quicktime': '.mov' };
 export const THUMB_TYPE = 'image/jpeg';
@@ -113,4 +115,82 @@ export async function createUploadUrl(req, res) {
   ]);
 
   res.status(201).location(`/videos/${id}`).json({ video: publicVideo(video), upload, thumbnail });
+}
+
+// The caller's own, unexpired video. Another user's video looks the same as a missing one.
+async function findOwnVideo(req) {
+  const { id } = req.params;
+  if (!isValidObjectId(id)) return null;
+  return Video.findOne({ _id: id, userId: req.userId, expiresAt: { $gt: new Date() } });
+}
+
+const mediaType = (req) => (req.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
+
+// Receives a body for the local fallback and streams it to disk within the same limits the
+// presigned POST would enforce on S3.
+async function receiveLocal(req, res, { pickKey, contentType, maxBytes, tooLarge }) {
+  const storage = getStorage();
+  if (storage.kind !== 'local') return res.status(404).json({ error: 'Not found' });
+
+  const video = await findOwnVideo(req);
+  if (!video) return res.status(404).json({ error: 'Video not found' });
+  if (video.status !== 'pending') return res.status(409).json({ error: 'This video has already been uploaded' });
+
+  const type = contentType(video);
+  if (mediaType(req) !== type) return res.status(400).json({ error: `Content-Type must be ${type}` });
+  const declared = Number(req.get('Content-Length'));
+  if (declared > maxBytes) {
+    // Read and discard a modest oversize body first, so the client gets the 413 and not a
+    // connection reset. A far larger one is not worth the bandwidth.
+    if (declared <= maxBytes * 2) await once(req.resume(), 'end');
+    return res.status(413).json({ error: tooLarge });
+  }
+
+  const key = pickKey(video);
+  let size;
+  try {
+    size = await storage.writeStream(key, req, { maxBytes });
+  } catch (err) {
+    if (err instanceof UploadTooLargeError) return res.status(413).set('Connection', 'close').json({ error: tooLarge });
+    throw err;
+  }
+  if (size === 0) {
+    await storage.delete(key);
+    return res.status(400).json({ error: 'The file is empty' });
+  }
+  res.status(204).end();
+}
+
+// PUT /videos/:id/file and PUT /videos/:id/thumbnail: the local stand-in for the S3 POSTs.
+export const receiveVideoFile = (req, res) =>
+  receiveLocal(req, res, {
+    pickKey: (video) => video.key,
+    contentType: (video) => video.contentType,
+    maxBytes: env.maxVideoBytes,
+    tooLarge: `Videos can be at most ${mb(env.maxVideoBytes)} MB`,
+  });
+
+export const receiveThumbnail = (req, res) =>
+  receiveLocal(req, res, {
+    pickKey: (video) => video.thumbKey,
+    contentType: () => THUMB_TYPE,
+    maxBytes: MAX_THUMB_BYTES,
+    tooLarge: 'Thumbnails can be at most 500 KB',
+  });
+
+const MEDIA_KEY = /^uploads\/[0-9a-f]{24}\/videos\/[0-9a-f]{24}(-thumb\.jpg|\.mp4|\.mov)$/;
+
+// GET /videos/media?key&exp&sig: serves a local file for a signed, short-lived URL. There is
+// no token on this route because <video> and <img> tags cannot send one; the signature is
+// the permission, and it names one key.
+export async function serveLocalMedia(req, res) {
+  const storage = getStorage();
+  const { key, exp, sig } = req.query;
+  if (storage.kind !== 'local' || !MEDIA_KEY.test(String(key)) || !verifyLocalDownload(String(key), exp, sig)) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  if (!(await storage.stat(key))) return res.status(404).json({ error: 'Not found' });
+  res.set('Cache-Control', 'private, max-age=60');
+  // The key is validated above, so a dot-folder in the configured upload dir is fine.
+  res.sendFile(storage.pathFor(key), { dotfiles: 'allow' });
 }

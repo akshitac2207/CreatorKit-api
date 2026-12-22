@@ -262,3 +262,138 @@ describe('POST /videos/upload-url: rate limit', () => {
     await uploadUrl().expect(201);
   });
 });
+
+const put = (url, type, body, user = alice) =>
+  request(app).put(url).set('Authorization', user.auth).set('Content-Type', type).send(body);
+
+describe('local fallback: PUT /videos/:id/file and /thumbnail', () => {
+  let id;
+  beforeEach(async () => {
+    id = (await uploadUrl().expect(201)).body.video.id;
+  });
+
+  test('stores the video and the thumbnail under their keys', async () => {
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(2048, 1)).expect(204);
+    await put(`/videos/${id}/thumbnail`, 'image/jpeg', Buffer.alloc(100, 2)).expect(204);
+    const video = await Video.findById(id);
+    assert.deepEqual(await local.stat(video.key), { size: 2048 });
+    assert.deepEqual(await local.stat(video.thumbKey), { size: 100 });
+  });
+
+  test('requires a token', async () => {
+    await request(app).put(`/videos/${id}/file`).set('Content-Type', 'video/mp4').send(Buffer.alloc(10)).expect(401);
+  });
+
+  test("another user cannot upload to someone else's video", async () => {
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(10), bob).expect(404);
+    assert.equal(await local.stat((await Video.findById(id)).key), null);
+  });
+
+  test('unknown and malformed ids are 404', async () => {
+    await put('/videos/not-an-id/file', 'video/mp4', Buffer.alloc(10)).expect(404);
+    await put('/videos/aaaaaaaaaaaaaaaaaaaaaaaa/file', 'video/mp4', Buffer.alloc(10)).expect(404);
+  });
+
+  test('the Content-Type must match the one reserved', async () => {
+    const res = await put(`/videos/${id}/file`, 'video/quicktime', Buffer.alloc(10));
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /Content-Type must be video\/mp4/);
+    await put(`/videos/${id}/thumbnail`, 'image/png', Buffer.alloc(10)).expect(400);
+    assert.equal(await local.stat((await Video.findById(id)).key), null);
+  });
+
+  test('a video over MAX_VIDEO_MB is refused with 413 and not stored', async () => {
+    process.env.MAX_VIDEO_MB = '1';
+    const res = await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(MB + 1));
+    assert.equal(res.status, 413);
+    assert.match(res.body.error, /at most 1 MB/);
+    assert.equal(await local.stat((await Video.findById(id)).key), null);
+  });
+
+  test('a thumbnail over 500 KB is refused with 413 and not stored', async () => {
+    const res = await put(`/videos/${id}/thumbnail`, 'image/jpeg', Buffer.alloc(500 * 1024 + 1));
+    assert.equal(res.status, 413);
+    assert.match(res.body.error, /at most 500 KB/);
+    assert.equal(await local.stat((await Video.findById(id)).thumbKey), null);
+  });
+
+  test('accepts a video of exactly the limit and a thumbnail of exactly 500 KB', async () => {
+    process.env.MAX_VIDEO_MB = '1';
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(MB)).expect(204);
+    await put(`/videos/${id}/thumbnail`, 'image/jpeg', Buffer.alloc(500 * 1024)).expect(204);
+  });
+
+  test('an empty body is refused', async () => {
+    const res = await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(0));
+    assert.equal(res.status, 400);
+    assert.equal(await local.stat((await Video.findById(id)).key), null);
+  });
+
+  test('is 404 when uploads go to S3, and refused once the video is ready', async () => {
+    await Video.updateOne({ _id: id }, { status: 'ready' });
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(10)).expect(409);
+    setStorageForTests(new S3Storage({ bucket: 'b', client: new FakeS3Client() }));
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(10)).expect(404);
+  });
+
+  test('an expired video cannot be uploaded to', async () => {
+    await Video.updateOne({ _id: id }, { expiresAt: new Date(Date.now() - 1000) });
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(10)).expect(404);
+  });
+});
+
+describe('local fallback: GET /videos/media', () => {
+  test('serves a file for a valid signed URL, without a token', async () => {
+    await local.write(`uploads/${alice.userId}/videos/${'a'.repeat(24)}.mp4`, 'video-bytes');
+    const url = await local.createDownloadUrl(`uploads/${alice.userId}/videos/${'a'.repeat(24)}.mp4`, { seconds: 60 });
+    const res = await request(app).get(url).expect(200);
+    assert.equal(res.headers['content-type'], 'video/mp4');
+    assert.equal(res.body.toString(), 'video-bytes');
+  });
+
+  test('supports range requests for playback', async () => {
+    const key = `uploads/${alice.userId}/videos/${'b'.repeat(24)}.mp4`;
+    await local.write(key, '0123456789');
+    const url = await local.createDownloadUrl(key, { seconds: 60 });
+    const res = await request(app).get(url).set('Range', 'bytes=2-4').expect(206);
+    assert.equal(res.body.toString(), '234');
+  });
+
+  test('refuses an expired, tampered or unsigned URL', async () => {
+    const key = `uploads/${alice.userId}/videos/${'c'.repeat(24)}.mp4`;
+    await local.write(key, 'x');
+    const expired = await local.createDownloadUrl(key, { seconds: -10 });
+    await request(app).get(expired).expect(404);
+
+    const good = await local.createDownloadUrl(key, { seconds: 60 });
+    await request(app).get(good.replace(/sig=.{4}/, 'sig=0000')).expect(404);
+    await request(app).get(`/videos/media?key=${encodeURIComponent(key)}`).expect(404);
+    await request(app).get('/videos/media').expect(404);
+  });
+
+  test('a signature for one key does not open another', async () => {
+    const mine = `uploads/${alice.userId}/videos/${'d'.repeat(24)}.mp4`;
+    const theirs = `uploads/${bob.userId}/videos/${'e'.repeat(24)}.mp4`;
+    await local.write(mine, 'mine');
+    await local.write(theirs, 'theirs');
+    const url = new URL(await local.createDownloadUrl(mine, { seconds: 60 }), 'http://x');
+    url.searchParams.set('key', theirs);
+    await request(app).get(url.pathname + url.search).expect(404);
+  });
+
+  test('only serves video and thumbnail keys, never other uploads', async () => {
+    const key = `uploads/${alice.userId}/11111111-1111-1111-1111-111111111111.txt`;
+    await local.write(key, 'transcript');
+    await request(app).get(await local.createDownloadUrl(key, { seconds: 60 })).expect(404);
+    const escape = '../../package.json';
+    await request(app).get(await local.createDownloadUrl(escape, { seconds: 60 })).expect(404);
+  });
+
+  test('is 404 when uploads go to S3', async () => {
+    const key = `uploads/${alice.userId}/videos/${'f'.repeat(24)}.mp4`;
+    await local.write(key, 'x');
+    const url = await local.createDownloadUrl(key, { seconds: 60 });
+    setStorageForTests(new S3Storage({ bucket: 'b', client: new FakeS3Client() }));
+    await request(app).get(url).expect(404);
+  });
+});
