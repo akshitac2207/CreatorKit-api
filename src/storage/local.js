@@ -10,13 +10,27 @@ export const LOCAL_MEDIA_PATH = '/videos/media';
 
 export class UploadTooLargeError extends Error {}
 
-const sign = (key, exp) => createHmac('sha256', env.jwtSecret ?? '').update(`${key}\n${exp}`).digest('hex');
+// The signing key is derived from JWT_SECRET with a label of its own, so a signed media URL
+// is never a valid login token signature, nor the other way round. No secret, no signing.
+const MEDIA_KEY_LABEL = 'creatorkit/local-media-url/v1';
+
+function mediaSigningKey() {
+  if (!env.jwtSecret) throw new Error('JWT_SECRET is required to sign media URLs');
+  return createHmac('sha256', env.jwtSecret).update(MEDIA_KEY_LABEL).digest();
+}
+
+const sign = (key, exp) => createHmac('sha256', mediaSigningKey()).update(`${key}\n${exp}`).digest('hex');
 
 /** True when sig is the signature this API gave for key until exp (seconds since epoch). */
 export function verifyLocalDownload(key, exp, sig) {
   if (typeof key !== 'string' || typeof sig !== 'string' || !/^\d+$/.test(String(exp))) return false;
   if (Number(exp) * 1000 < Date.now()) return false;
-  const expected = Buffer.from(sign(key, exp));
+  let expected;
+  try {
+    expected = Buffer.from(sign(key, exp));
+  } catch {
+    return false; // no signing secret: nothing verifies
+  }
   const given = Buffer.from(sig);
   return given.length === expected.length && timingSafeEqual(given, expected);
 }

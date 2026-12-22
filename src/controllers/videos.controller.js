@@ -186,9 +186,15 @@ const MEDIA_KEY = /^uploads\/[0-9a-f]{24}\/videos\/[0-9a-f]{24}(-thumb\.jpg|\.mp
 export async function serveLocalMedia(req, res) {
   const storage = getStorage();
   const { key, exp, sig } = req.query;
-  if (storage.kind !== 'local' || !MEDIA_KEY.test(String(key)) || !verifyLocalDownload(String(key), exp, sig)) {
-    return res.status(404).json({ error: 'Not found' });
+  if (storage.kind !== 'local') return res.status(404).json({ error: 'Not found' });
+  // Signature first: a missing, altered or expired one is a 403 whatever the key is, so
+  // nobody can probe which keys or paths exist.
+  if (!verifyLocalDownload(key, exp, sig)) {
+    return res.status(403).json({ error: 'This link is invalid or has expired' });
   }
+  // Only keys this API signs for videos and thumbnails; the pattern leaves no room for
+  // '..', slashes beyond the fixed layout, backslashes or absolute paths.
+  if (!MEDIA_KEY.test(key)) return res.status(404).json({ error: 'Not found' });
   if (!(await storage.stat(key))) return res.status(404).json({ error: 'Not found' });
   res.set('Cache-Control', 'private, max-age=60');
   // The key is validated above, so a dot-folder in the configured upload dir is fine.

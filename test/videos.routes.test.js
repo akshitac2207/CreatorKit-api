@@ -363,12 +363,12 @@ describe('local fallback: GET /videos/media', () => {
     const key = `uploads/${alice.userId}/videos/${'c'.repeat(24)}.mp4`;
     await local.write(key, 'x');
     const expired = await local.createDownloadUrl(key, { seconds: -10 });
-    await request(app).get(expired).expect(404);
+    await request(app).get(expired).expect(403);
 
     const good = await local.createDownloadUrl(key, { seconds: 60 });
-    await request(app).get(good.replace(/sig=.{4}/, 'sig=0000')).expect(404);
-    await request(app).get(`/videos/media?key=${encodeURIComponent(key)}`).expect(404);
-    await request(app).get('/videos/media').expect(404);
+    await request(app).get(good.replace(/sig=.{4}/, 'sig=0000')).expect(403);
+    await request(app).get(`/videos/media?key=${encodeURIComponent(key)}`).expect(403);
+    await request(app).get('/videos/media').expect(403);
   });
 
   test('a signature for one key does not open another', async () => {
@@ -378,7 +378,7 @@ describe('local fallback: GET /videos/media', () => {
     await local.write(theirs, 'theirs');
     const url = new URL(await local.createDownloadUrl(mine, { seconds: 60 }), 'http://x');
     url.searchParams.set('key', theirs);
-    await request(app).get(url.pathname + url.search).expect(404);
+    await request(app).get(url.pathname + url.search).expect(403);
   });
 
   test('only serves video and thumbnail keys, never other uploads', async () => {
