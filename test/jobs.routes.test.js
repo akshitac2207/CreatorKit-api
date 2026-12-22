@@ -172,8 +172,26 @@ describe('brand voice in job input', () => {
     const plan = await createJob({ type: 'plan' }).expect(201);
     const repurpose = await createJob({ type: 'repurpose', text: 'Transcript' }).expect(201);
 
-    assert.deepEqual(plan.body.job.input.voice, voice);
-    assert.deepEqual(repurpose.body.job.input.voice, voice);
+    const expected = { ...voice, contentStyle: 'english' };
+    assert.deepEqual(plan.body.job.input.voice, expected);
+    assert.deepEqual(repurpose.body.job.input.voice, expected);
+  });
+
+  test('every job type snapshots contentStyle, even when it is the only thing set', async () => {
+    await saveVoice({ contentStyle: 'hinglish' });
+    const only = { tone: '', samplePhrases: [], wordsToAvoid: [], contentStyle: 'hinglish' };
+    const plan = await createJob({ type: 'plan' }).expect(201);
+    const repurpose = await createJob({ type: 'repurpose', text: 'Transcript' }).expect(201);
+    const review = await createJob({ type: 'review' }).expect(201);
+    for (const res of [plan, repurpose, review]) assert.deepEqual(res.body.job.input.voice, only);
+  });
+
+  test('the snapshot is a copy: changing the voice later does not change an existing job', async () => {
+    await saveVoice({ contentStyle: 'tenglish' });
+    const job = await createJob({ type: 'plan' }).expect(201);
+    await saveVoice({ contentStyle: 'telugu_script' });
+    const again = await request(app).get(`/jobs/${job.body.job.id}`).set('Authorization', alice.auth).expect(200);
+    assert.equal(again.body.job.input.voice.contentStyle, 'tenglish');
   });
 
   test('jobs have no voice when none is set or it is empty', async () => {
@@ -263,7 +281,7 @@ describe('review jobs', () => {
     assert.equal(res.body.job.type, 'review');
     assert.equal(res.body.job.status, 'queued');
     assert.deepEqual([input.niche, input.goal, input.platforms], [profile.niche, profile.goal, profile.platforms]);
-    assert.deepEqual(input.voice, { tone: 'Warm', samplePhrases: [], wordsToAvoid: ['hustle'] });
+    assert.deepEqual(input.voice, { tone: 'Warm', samplePhrases: [], wordsToAvoid: ['hustle'], contentStyle: 'english' });
     const span = new Date(input.window.to) - new Date(input.window.from);
     assert.equal(span, 7 * DAY);
 
