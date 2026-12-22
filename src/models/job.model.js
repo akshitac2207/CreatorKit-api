@@ -1,6 +1,6 @@
 import { Schema, model } from 'mongoose';
 
-export const JOB_TYPES = ['plan', 'repurpose', 'review'];
+export const JOB_TYPES = ['plan', 'repurpose', 'review', 'analyze'];
 export const JOB_STATUSES = ['queued', 'running', 'done', 'failed'];
 
 const jobSchema = new Schema(
