@@ -315,3 +315,106 @@ describe('videos and DELETE /me', () => {
     }
   });
 });
+
+describe('voice clips and contentStyle in /me', () => {
+  const clipKey = (user, n) => `uploads/${user.userId}/voice/${String(n).padStart(24, '0')}.webm`;
+  const exportOf = (user) => request(app).get('/me/export').set('Authorization', user.auth).expect(200);
+
+  async function sendClip(user, style = 'native') {
+    const { audioBytes } = await import('./helpers/audio.js');
+    const res = await request(app)
+      .post('/voice/transcribe')
+      .set('Authorization', user.auth)
+      .field('style', style)
+      .attach('audio', audioBytes('audio/webm'), { filename: 'a.webm', contentType: 'audio/webm' })
+      .expect(201);
+    return res.body.job;
+  }
+
+  test('the export includes contentStyle, and defaults it for a voice saved before it existed', async () => {
+    await request(app).put('/profile/voice').set('Authorization', alice.auth).send({ contentStyle: 'tenglish' }).expect(200);
+    assert.equal((await exportOf(alice)).body.brandVoice.contentStyle, 'tenglish');
+
+    // bob's voice is stored without the field
+    const { BrandVoice } = await import('../src/models/index.js');
+    await BrandVoice.collection.insertOne({ userId: new Types.ObjectId(bob.userId), tone: 'old' });
+    assert.equal((await exportOf(bob)).body.brandVoice.contentStyle, 'english');
+  });
+
+  test('the export lists the voice clips and the transcribe jobs, without storage keys or storage calls', async () => {
+    const job = await sendClip(alice, 'roman');
+    await sendClip(bob);
+
+    const guard = new Proxy({}, { get: (_t, prop) => { throw new Error(`export touched storage: ${String(prop)}`); } });
+    setStorageForTests(guard);
+    let body;
+    try {
+      body = (await exportOf(alice)).body;
+    } finally {
+      setStorageForTests(storage);
+    }
+
+    assert.equal(body.voiceClips.length, 1);
+    const [clip] = body.voiceClips;
+    assert.equal(clip.jobId, job.id);
+    assert.equal(clip.style, 'roman');
+    assert.equal(clip.stored, true);
+    assert.equal(clip.deletedAt, null);
+    assert.ok(clip.uploadedAt);
+    assert.equal(Object.keys(clip).includes('audioKey'), false);
+    assert.equal(body.jobs.filter((j) => j.type === 'transcribe').length, 1);
+  });
+
+  test('the export says when a clip has already been deleted', async () => {
+    const job = await sendClip(alice);
+    const { cleanupVoiceAudio } = await import('../src/jobs/voiceCleanup.js');
+    const { Job } = await import('../src/models/index.js');
+    await Job.updateOne({ _id: job.id }, { $set: { status: 'done' } });
+    await cleanupVoiceAudio();
+
+    const [clip] = (await exportOf(alice)).body.voiceClips;
+    assert.equal(clip.stored, false);
+    assert.ok(clip.deletedAt);
+  });
+
+  test('the export has no voice clips for a user who sent none', async () => {
+    assert.deepEqual((await exportOf(alice)).body.voiceClips, []);
+  });
+
+  test("DELETE /me removes the user's voice files, and the voice limit counter and queue entries, leaving other users'", async () => {
+    const redis = new FakeRedis();
+    setRedisForTests(redis);
+    const mine = await sendClip(alice);
+    const theirs = await sendClip(bob);
+    await storage.write(clipKey(alice, 1), 'extra'); // a clip with no job, e.g. left by a crash
+    assert.equal((await storage.list(`uploads/${alice.userId}/voice`)).length, 2);
+    assert.deepEqual(redis.lists.get('jobs:transcribe').sort(), [mine.id, theirs.id].sort());
+    assert.equal(redis.counters.get(`ratelimit:voice:hour:${alice.userId}`), 1);
+
+    await request(app).delete('/me').set('Authorization', alice.auth).send({ password: alice.password }).expect(204);
+
+    assert.deepEqual(await storage.listAll(`uploads/${alice.userId}`), []);
+    assert.equal(await storage.stat(mine.input.audioKey), null);
+    assert.deepEqual(await storage.stat(theirs.input.audioKey), { size: 1024 });
+    assert.equal(redis.counters.has(`ratelimit:voice:hour:${alice.userId}`), false);
+    assert.equal(redis.counters.has(`ratelimit:voice:hour:${bob.userId}`), true);
+    assert.deepEqual(redis.lists.get('jobs:transcribe'), [theirs.id]);
+  });
+
+  test('S3: DELETE /me deletes the voice objects', async () => {
+    const client = new FakeS3Client();
+    setStorageForTests(new S3Storage({ bucket: 'b', client }));
+    try {
+      const mine = await sendClip(alice);
+      const theirs = await sendClip(bob);
+      assert.ok(client.objects.has(mine.input.audioKey));
+
+      await request(app).delete('/me').set('Authorization', alice.auth).send({ password: alice.password }).expect(204);
+
+      assert.equal(client.objects.has(mine.input.audioKey), false);
+      assert.equal(client.objects.has(theirs.input.audioKey), true);
+    } finally {
+      setStorageForTests(storage);
+    }
+  });
+});
