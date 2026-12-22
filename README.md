@@ -9,7 +9,7 @@ in MongoDB, [CreatorKit-agents](https://github.com/hansikhagarine31/CreatorKit-a
 up and writes the result back, and the client polls `GET /jobs/:id`. The web client is
 [CreatorKit-web](https://github.com/hansikhagarine31/CreatorKit-web).
 
-Routes: `/health`, `/auth`, `/me`, `/profile`, `/jobs`, `/calendar`, `/uploads`, `/analytics`.
+Routes: `/health`, `/auth`, `/me`, `/profile`, `/jobs`, `/calendar`, `/uploads`, `/videos`, `/analytics`.
 
 ## Setup
 
@@ -43,6 +43,10 @@ Set in `.env` (see `.env.example`). Never commit `.env`.
 | `REDIS_URL` | | (empty) | Optional Redis, e.g. `redis://localhost:6379`. Enables the `jobs:<type>` lists and per-user rate limits on `POST /jobs`. Unset or unreachable: one warning is logged and the API runs without them. |
 | `RATE_LIMIT_JOBS_PER_MINUTE` | | `5` | Max `POST /jobs` per user per minute (needs Redis). Over the limit: 429 with `Retry-After`. |
 | `RATE_LIMIT_JOBS_PER_DAY` | | `30` | Max `POST /jobs` per user per day (needs Redis). |
+| `MAX_VIDEO_MB` | | `100` | Largest video, in MB (S3 enforces it in the presigned POST; the local endpoint streams with the same limit). |
+| `MAX_VIDEO_SECONDS` | | `90` | Longest video, in seconds, as reported by the browser. |
+| `VIDEO_TTL_DAYS` | | `7` | Days a video and its thumbnail are kept before they are deleted. |
+| `MAX_VIDEOS_PER_USER` | | `5` | Videos a user can hold at once (pending ones count). |
 | `LOCAL_UPLOAD_DIR` | | `../local-storage` | Folder for uploads when `S3_BUCKET` is empty. The default is a `local-storage` folder next to this repo's folder; the agents service must read the same folder, so set the same absolute path in both if the repos are not cloned side by side. |
 
 ## Pilot access
@@ -70,11 +74,44 @@ Account data, for the signed-in user:
   deletes nothing. The password is never logged. Tokens issued before the deletion stop working
   (401).
 
+## Video upload
+
+Short videos (`video/mp4` or `video/quicktime`) with a JPEG thumbnail, kept for `VIDEO_TTL_DAYS`.
+They use the same storage as other uploads: S3 when `S3_BUCKET` is set, otherwise
+`LOCAL_UPLOAD_DIR`. Everything needs a token except the signed media URLs.
+
+1. `POST /videos/upload-url` with `{ "contentType", "sizeBytes", "durationSeconds", "thumbnailType": "image/jpeg" }`.
+   `durationSeconds` is a number or `null` (the browser could not read it). A request over the size
+   or duration limit, or with another type, is a 400 with a message; a user already holding
+   `MAX_VIDEOS_PER_USER` videos gets 409. With Redis, 10 requests an hour per user, then 429.
+   It creates a `pending` video and returns `{ video, upload, thumbnail }`.
+2. Send the files. On S3, `upload` and `thumbnail` are presigned POSTs (valid 5 minutes): send
+   `multipart/form-data` to `url` with every entry of `fields` first and the file as the last field
+   `file`. S3 itself enforces the key, the exact `Content-Type`, and the size (1 byte to
+   `MAX_VIDEO_MB`; thumbnails up to 500 KB). Without S3 the same shape points at the API: `PUT` the raw
+   file to `url` (`/videos/:id/file`, `/videos/:id/thumbnail`) with the token and the exact
+   `Content-Type`; the same limits apply.
+3. `POST /videos/:id/complete` checks the stored object (a HEAD on S3) against the limits and sets
+   the video `ready`. A missing file is a 400 and the video stays pending; an oversize one is
+   deleted and answered with 413. A missing or oversize thumbnail only means no thumbnail.
+4. `GET /videos` lists your videos with short-lived `playbackUrl` and `thumbnailUrl` (15 minutes;
+   presigned GET URLs on S3, signed `/videos/media` URLs locally). `DELETE /videos/:id` removes the
+   files and the record. Other users' videos are always a 404.
+
+Bucket setup for S3: a CORS rule allowing `POST` from the web origin (with `ETag` exposed if you
+read it); the API's credentials need `s3:PutObject` (for presigning), `s3:GetObject`,
+`s3:DeleteObject`, and `s3:ListBucket` (only `DELETE /me` lists, to delete a user's files).
+
+Expiry: the API deletes the files and record of expired videos when it starts and every 6 hours
+(for S3 as well as the local folder), and with the local folder also removes video files that have no
+record. A Mongo TTL index on `expiresAt` removes any record left a day after it expired.
+`DELETE /me` removes a user's videos and thumbnails with the rest of their files.
+
 ## Redis (optional)
 
 Redis adds two things: after `POST /jobs` saves a job in MongoDB, its id is pushed to the list
 `jobs:<type>` (`plan`, `repurpose`, `review`), and each user is limited to 5 jobs a minute and
-30 a day. `POST /auth/register` and `POST /auth/login` are each limited to 10 requests per
+30 a day, and `POST /videos/upload-url` to 10 an hour. `POST /auth/register` and `POST /auth/login` are each limited to 10 requests per
 15 minutes per IP address (behind a proxy, set Express "trust proxy" so the client IP is used). MongoDB
 stays the source of truth. Without Redis there is no limiting and no lists.
 
