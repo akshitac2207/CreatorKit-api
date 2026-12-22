@@ -8,7 +8,10 @@ import { LocalStorage } from '../src/storage/local.js';
 import { setStorageForTests } from '../src/storage/index.js';
 import { setRedisForTests } from '../src/config/redis.js';
 import { startTestDB, clearTestDB, stopTestDB } from './helpers/db.js';
-import { User } from '../src/models/index.js';
+import { Types } from 'mongoose';
+import { User, Video } from '../src/models/index.js';
+import { S3Storage } from '../src/storage/s3.js';
+import { FakeS3Client } from './helpers/fakeS3.js';
 import { FakeRedis } from './helpers/fakeRedis.js';
 import { countUserRecords, registerUser, seedUserData } from './helpers/seed.js';
 
@@ -222,6 +225,93 @@ describe('DELETE /me', () => {
       assert.equal(logged.includes('wrong-but-memorable'), false);
     } finally {
       mock.restoreAll();
+    }
+  });
+});
+
+async function addVideo(user, { thumb = true } = {}) {
+  const _id = new Types.ObjectId();
+  return Video.create({
+    _id,
+    userId: user.userId,
+    key: `uploads/${user.userId}/videos/${_id}.mp4`,
+    thumbKey: thumb ? `uploads/${user.userId}/videos/${_id}-thumb.jpg` : null,
+    contentType: 'video/mp4',
+    sizeBytes: 11,
+    durationSeconds: 30,
+    status: 'ready',
+    expiresAt: new Date(Date.now() + 86_400_000),
+  });
+}
+
+describe('videos and DELETE /me', () => {
+  test('local: deletes the user\'s video and thumbnail files and documents, not other users\'', async () => {
+    const mine = await addVideo(alice);
+    const pending = await addVideo(alice, { thumb: false });
+    const theirs = await addVideo(bob);
+    for (const v of [mine, pending, theirs]) {
+      await storage.write(v.key, 'video');
+      if (v.thumbKey) await storage.write(v.thumbKey, 'thumb');
+    }
+
+    await del(alice, { password: alice.password }).expect(204);
+
+    assert.equal(await Video.countDocuments({ userId: alice.userId }), 0);
+    for (const key of [mine.key, mine.thumbKey, pending.key]) assert.equal(await storage.stat(key), null, key);
+    assert.equal(await Video.countDocuments({ userId: bob.userId }), 1);
+    assert.deepEqual(await storage.stat(theirs.key), { size: 5 });
+    assert.deepEqual(await storage.stat(theirs.thumbKey), { size: 5 });
+  });
+
+  test('S3: deletes the nested video and thumbnail objects, leaving other users\' objects', async () => {
+    const client = new FakeS3Client();
+    setStorageForTests(new S3Storage({ bucket: 'b', client }));
+    const mine = await addVideo(alice);
+    const theirs = await addVideo(bob);
+    for (const v of [mine, theirs]) {
+      client.objects.set(v.key, 10);
+      client.objects.set(v.thumbKey, 10);
+    }
+    client.objects.set(`uploads/${alice.userId}/11111111-1111-1111-1111-111111111111.txt`, 10);
+
+    await del(alice, { password: alice.password }).expect(204);
+
+    assert.deepEqual([...client.objects.keys()].sort(), [theirs.key, theirs.thumbKey].sort());
+    assert.ok(client.calls.includes('DeleteObjectsCommand'));
+  });
+
+  test('clears the video upload rate-limit counter too', async () => {
+    const redis = new FakeRedis();
+    setRedisForTests(redis);
+    for (const user of [alice, bob]) await redis.incr(`ratelimit:videos:hour:${user.userId}`);
+
+    await del(alice, { password: alice.password }).expect(204);
+
+    assert.equal(redis.counters.has(`ratelimit:videos:hour:${alice.userId}`), false);
+    assert.equal(redis.counters.has(`ratelimit:videos:hour:${bob.userId}`), true);
+  });
+
+  test('a wrong password leaves the videos and files in place', async () => {
+    const video = await addVideo(alice);
+    await storage.write(video.key, 'video');
+    await del(alice, { password: 'wrong-password' }).expect(403);
+    assert.ok(await Video.findById(video._id));
+    assert.deepEqual(await storage.stat(video.key), { size: 5 });
+  });
+
+  test('the export lists video metadata only, with no keys or URLs, and no storage call', async () => {
+    await addVideo(alice);
+    await addVideo(bob);
+    setStorageForTests(new Proxy({}, { get(_, prop) { throw new Error(`export touched storage: ${String(prop)}`); } }));
+    try {
+      const res = await request(app).get('/me/export').set('Authorization', alice.auth).expect(200);
+      assert.equal(res.body.videos.length, 1);
+      assert.equal(res.body.videos[0].status, 'ready');
+      assert.equal(res.body.videos[0].durationSeconds, 30);
+      assert.equal(res.body.videos[0].key, undefined);
+      assert.equal(JSON.stringify(res.body).includes(bob.userId), false);
+    } finally {
+      setStorageForTests(storage);
     }
   });
 });

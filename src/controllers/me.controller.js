@@ -1,8 +1,8 @@
 import bcrypt from 'bcryptjs';
 import { isValidObjectId } from 'mongoose';
 import { withRedis } from '../config/redis.js';
-import { jobLimitKeys } from '../middleware/rateLimit.js';
-import { AnalyticsLog, BrandVoice, CalendarEntry, Job, Post, User } from '../models/index.js';
+import { userLimitKeys } from '../middleware/rateLimit.js';
+import { AnalyticsLog, BrandVoice, CalendarEntry, Job, Post, User, Video } from '../models/index.js';
 import { getStorage } from '../storage/index.js';
 
 const uploadPrefix = (userId) => `uploads/${userId}/`;
@@ -19,12 +19,14 @@ export async function exportMe(req, res) {
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   const where = { userId: user._id };
-  const [brandVoice, jobs, posts, calendarEntries, analyticsLogs] = await Promise.all([
+  const [brandVoice, jobs, posts, calendarEntries, analyticsLogs, videos] = await Promise.all([
     BrandVoice.findOne(where).lean(),
     Job.find(where).sort({ createdAt: 1 }).lean(),
     Post.find(where).sort({ createdAt: 1 }).lean(),
     CalendarEntry.find(where).sort({ scheduledAt: 1 }).lean(),
     AnalyticsLog.find(where).sort({ loggedAt: 1 }).lean(),
+    // Metadata only: no storage keys or URLs, so the export never touches storage.
+    Video.find(where).sort({ createdAt: 1 }).select('contentType sizeBytes durationSeconds status expiresAt createdAt').lean(),
   ]);
 
   res.json({
@@ -45,6 +47,7 @@ export async function exportMe(req, res) {
     posts,
     calendarEntries,
     analyticsLogs,
+    videos,
   });
 }
 
@@ -68,7 +71,7 @@ export async function deleteMe(req, res) {
 
   await getStorage().deletePrefix(uploadPrefix(req.userId));
   await withRedis(async (redis) => {
-    await redis.del(...jobLimitKeys(req.userId));
+    await redis.del(...userLimitKeys(req.userId));
     for (const job of jobs) await redis.lrem(`jobs:${job.type}`, 0, String(job._id));
   });
 
@@ -78,6 +81,7 @@ export async function deleteMe(req, res) {
     Post.deleteMany(where),
     Job.deleteMany(where),
     BrandVoice.deleteMany(where),
+    Video.deleteMany(where),
   ]);
   await User.deleteOne({ _id: user._id });
 

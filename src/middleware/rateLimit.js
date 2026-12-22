@@ -4,7 +4,11 @@ import { withRedis } from '../config/redis.js';
 /** The Redis keys that count one user's POST /jobs calls (minute and day windows). */
 const jobLimitKey = (name, userId) => `ratelimit:jobs:${name}:${userId}`;
 export const videoLimitKey = (userId) => `ratelimit:videos:hour:${userId}`;
-export const jobLimitKeys = (userId) => ['minute', 'day'].map((name) => jobLimitKey(name, userId));
+/** Every per-user rate limit counter, so DELETE /me can clear them. */
+export const userLimitKeys = (userId) => [
+  ...['minute', 'day'].map((name) => jobLimitKey(name, userId)),
+  videoLimitKey(userId),
+];
 
 // Fixed-window counters per user: INCR the key, and start the window's expiry on the first hit.
 async function hit(redis, key, windowSeconds) {
