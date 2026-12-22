@@ -194,3 +194,36 @@ export async function serveLocalMedia(req, res) {
   // The key is validated above, so a dot-folder in the configured upload dir is fine.
   res.sendFile(storage.pathFor(key), { dotfiles: 'allow' });
 }
+
+// POST /videos/:id/complete: the browser says the upload finished. Checks the stored object
+// (a HEAD on S3) against the limits, then marks the video ready.
+export async function completeUpload(req, res) {
+  const video = await findOwnVideo(req);
+  if (!video) return res.status(404).json({ error: 'Video not found' });
+  if (video.status === 'ready') return res.json({ video: publicVideo(video) });
+
+  const storage = getStorage();
+  const stored = await storage.stat(video.key);
+  if (!stored) {
+    return res.status(400).json({ error: 'The video file was not found. Upload it, then complete again.' });
+  }
+  if (stored.size < 1 || stored.size > env.maxVideoBytes) {
+    // Too big (or empty) despite the upload limits: remove it and free the slot.
+    await storage.delete(video.key);
+    if (video.thumbKey) await storage.delete(video.thumbKey);
+    await Video.deleteOne({ _id: video._id });
+    return res.status(413).json({ error: `The uploaded video is too large (at most ${mb(env.maxVideoBytes)} MB). It was deleted.` });
+  }
+
+  // The thumbnail is optional: without a usable one the video is ready with no thumbnail.
+  if (video.thumbKey) {
+    const thumb = await storage.stat(video.thumbKey);
+    if (thumb && (thumb.size < 1 || thumb.size > MAX_THUMB_BYTES)) await storage.delete(video.thumbKey);
+    if (!thumb || thumb.size < 1 || thumb.size > MAX_THUMB_BYTES) video.thumbKey = null;
+  }
+
+  video.status = 'ready';
+  video.sizeBytes = stored.size;
+  await video.save();
+  res.json({ video: publicVideo(video) });
+}

@@ -397,3 +397,110 @@ describe('local fallback: GET /videos/media', () => {
     await request(app).get(url).expect(404);
   });
 });
+
+const complete = (id, user = alice) => request(app).post(`/videos/${id}/complete`).set('Authorization', user.auth);
+
+describe('POST /videos/:id/complete', () => {
+  let id;
+  beforeEach(async () => {
+    id = (await uploadUrl().expect(201)).body.video.id;
+  });
+
+  test('requires a token', async () => {
+    await request(app).post(`/videos/${id}/complete`).expect(401);
+  });
+
+  test('local: marks a stored video ready, records its real size, and keeps the thumbnail', async () => {
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(3000)).expect(204);
+    await put(`/videos/${id}/thumbnail`, 'image/jpeg', Buffer.alloc(100)).expect(204);
+
+    const res = await complete(id).expect(200);
+    assert.equal(res.body.video.status, 'ready');
+    assert.equal(res.body.video.sizeBytes, 3000);
+    const stored = await Video.findById(id).lean();
+    assert.equal(stored.status, 'ready');
+    assert.ok(stored.thumbKey);
+  });
+
+  test('the video file is missing: 400, nothing is marked ready', async () => {
+    const res = await complete(id);
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /not found/);
+    assert.equal((await Video.findById(id)).status, 'pending');
+  });
+
+  test('a missing thumbnail still completes, with no thumbnail', async () => {
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(10)).expect(204);
+    await complete(id).expect(200);
+    assert.equal((await Video.findById(id)).thumbKey, null);
+  });
+
+  test('completing twice is harmless', async () => {
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(10)).expect(204);
+    await complete(id).expect(200);
+    const again = await complete(id).expect(200);
+    assert.equal(again.body.video.status, 'ready');
+  });
+
+  test("another user cannot complete someone else's video", async () => {
+    await put(`/videos/${id}/file`, 'video/mp4', Buffer.alloc(10)).expect(204);
+    await complete(id, bob).expect(404);
+    assert.equal((await Video.findById(id)).status, 'pending');
+    await complete('not-an-id').expect(404);
+  });
+
+  describe('on S3 (HEAD on the object)', () => {
+    let s3;
+    let client;
+    let video;
+    beforeEach(async () => {
+      client = new FakeS3Client();
+      s3 = new S3Storage({ bucket: 'b', client });
+      setStorageForTests(s3);
+      id = (await uploadUrl().expect(201)).body.video.id;
+      video = await Video.findById(id);
+    });
+
+    test('marks the video ready when the object exists within the limits', async () => {
+      client.objects.set(video.key, 4 * MB);
+      client.objects.set(video.thumbKey, 20_000);
+      const res = await complete(id).expect(200);
+      assert.equal(res.body.video.status, 'ready');
+      assert.equal(res.body.video.sizeBytes, 4 * MB);
+      assert.ok(client.calls.includes('HeadObjectCommand'));
+    });
+
+    test('a missing object is an error and stays pending', async () => {
+      const res = await complete(id);
+      assert.equal(res.status, 400);
+      assert.equal((await Video.findById(id)).status, 'pending');
+    });
+
+    test('an oversize object is deleted, with its thumbnail and record, and an error returned', async () => {
+      client.objects.set(video.key, 100 * MB + 1);
+      client.objects.set(video.thumbKey, 1000);
+      const res = await complete(id);
+
+      assert.equal(res.status, 413);
+      assert.match(res.body.error, /too large/);
+      assert.equal(client.objects.has(video.key), false);
+      assert.equal(client.objects.has(video.thumbKey), false);
+      assert.equal(await Video.findById(id), null);
+    });
+
+    test('an oversize thumbnail is deleted and the video is ready without one', async () => {
+      client.objects.set(video.key, MB);
+      client.objects.set(video.thumbKey, 500 * 1024 + 1);
+      await complete(id).expect(200);
+      assert.equal(client.objects.has(video.thumbKey), false);
+      assert.equal((await Video.findById(id)).thumbKey, null);
+    });
+
+    test('uses the current MAX_VIDEO_MB', async () => {
+      process.env.MAX_VIDEO_MB = '2';
+      client.objects.set(video.key, 3 * MB);
+      await complete(id).expect(413);
+      assert.equal(client.objects.has(video.key), false);
+    });
+  });
+});
