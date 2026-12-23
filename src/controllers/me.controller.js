@@ -3,6 +3,7 @@ import { isValidObjectId } from 'mongoose';
 import { withRedis } from '../config/redis.js';
 import { userLimitKeys } from '../middleware/rateLimit.js';
 import { AnalyticsLog, BrandVoice, CalendarEntry, Job, Post, User, Video } from '../models/index.js';
+import { DEFAULT_CONTENT_STYLE } from '../models/brandVoice.model.js';
 import { getStorage } from '../storage/index.js';
 
 const uploadPrefix = (userId) => `uploads/${userId}/`;
@@ -42,16 +43,33 @@ export async function exportMe(req, res) {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     },
-    brandVoice,
+    // A voice saved before contentStyle existed reads as the default, like GET /profile/voice.
+    brandVoice: brandVoice && { ...brandVoice, contentStyle: brandVoice.contentStyle ?? DEFAULT_CONTENT_STYLE },
     jobs,
     posts,
     calendarEntries,
     analyticsLogs,
     videos,
+    voiceClips: voiceClips(jobs),
   });
 }
 
-// DELETE /me: removes the account and everything stored for it. The password is only
+// Metadata of the voice clips sent for transcription, from the transcribe jobs (MongoDB only).
+// The audio itself is temporary: "stored" is false once it has been deleted.
+function voiceClips(jobs) {
+  return jobs
+    .filter((job) => job.type === 'transcribe')
+    .map((job) => ({
+      jobId: String(job._id),
+      style: job.input?.style ?? null,
+      uploadedAt: job.createdAt,
+      stored: !job.audioDeletedAt,
+      deletedAt: job.audioDeletedAt ?? null,
+    }));
+}
+
+// DELETE /me: removes the account and everything stored for it (uploads/<userId>/ holds the
+// uploads, videos and voice clips). The password is only
 // compared, never logged or echoed. The user record goes last, so a failure part-way leaves
 // the account in place and the request can simply be repeated.
 export async function deleteMe(req, res) {

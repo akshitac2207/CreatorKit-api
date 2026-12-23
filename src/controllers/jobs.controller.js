@@ -20,7 +20,7 @@ export const REPURPOSE_COUNT = { min: 3, max: 10, default: 5 };
 
 class NotFoundError extends Error {}
 
-function publicJob(job) {
+export function publicJob(job) {
   return {
     id: job.id,
     type: job.type,

@@ -63,6 +63,11 @@ export class S3Storage {
     }
   }
 
+  /** Stores small data (an audio clip) from memory. */
+  async write(key, data, contentType) {
+    await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: data, ContentType: contentType }));
+  }
+
   async delete(key) {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
   }

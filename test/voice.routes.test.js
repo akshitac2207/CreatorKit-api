@@ -37,7 +37,39 @@ describe('GET /profile/voice', () => {
 
   test('returns an empty voice before one is saved', async () => {
     const res = await get().expect(200);
-    assert.deepEqual(res.body.voice, { tone: '', samplePhrases: [], wordsToAvoid: [], updatedAt: null });
+    assert.deepEqual(res.body.voice, { tone: '', samplePhrases: [], wordsToAvoid: [], contentStyle: 'english', updatedAt: null });
+  });
+});
+
+describe('contentStyle', () => {
+  const STYLES = ['english', 'hinglish', 'tenglish', 'hindi_script', 'telugu_script'];
+
+  test('defaults to english when never saved or omitted', async () => {
+    assert.equal((await get().expect(200)).body.voice.contentStyle, 'english');
+    assert.equal((await put({ tone: 'Calm' }).expect(200)).body.voice.contentStyle, 'english');
+  });
+
+  for (const style of STYLES) {
+    test(`accepts ${style}, returns it and stores it`, async () => {
+      const res = await put({ contentStyle: style }).expect(200);
+      assert.equal(res.body.voice.contentStyle, style);
+      assert.equal((await get().expect(200)).body.voice.contentStyle, style);
+      assert.equal((await BrandVoice.findOne({ userId: alice.userId })).contentStyle, style);
+    });
+  }
+
+  test('rejects anything else with 400 and keeps the saved value', async () => {
+    await put({ contentStyle: 'hinglish' }).expect(200);
+    for (const bad of ['Hinglish', 'french', '', null, 5, ['english'], {}, true]) {
+      const res = await put({ contentStyle: bad }).expect(400);
+      assert.match(res.body.error, /contentStyle must be one of: english, hinglish, tenglish, hindi_script, telugu_script/);
+    }
+    assert.equal((await get().expect(200)).body.voice.contentStyle, 'hinglish');
+  });
+
+  test('a stored document without the field reads as english', async () => {
+    await BrandVoice.collection.insertOne({ userId: new (await import('mongoose')).Types.ObjectId(alice.userId), tone: 'old' });
+    assert.equal((await get().expect(200)).body.voice.contentStyle, 'english');
   });
 });
 
@@ -48,6 +80,7 @@ describe('PUT /profile/voice', () => {
       tone: 'Warm, direct, a little funny',
       samplePhrases: ['Real talk:', 'Here is the thing'],
       wordsToAvoid: ['hustle', 'Grind'],
+      contentStyle: 'english',
     };
 
     const { updatedAt, ...saved } = res.body.voice;
@@ -72,7 +105,7 @@ describe('PUT /profile/voice', () => {
     const res = await put({ colour: 'blue' }).expect(200);
     assert.deepEqual(
       { ...res.body.voice, updatedAt: null },
-      { tone: '', samplePhrases: [], wordsToAvoid: [], updatedAt: null },
+      { tone: '', samplePhrases: [], wordsToAvoid: [], contentStyle: 'english', updatedAt: null },
     );
   });
 
